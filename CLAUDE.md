@@ -29,6 +29,7 @@ H3 Max is the model built specifically for this job.
 
 ## Rules for agents
 
+- **Colab vs. local (default: Colab):** Before building or rendering, always ask Lior whether to run locally here or on Colab, with **Colab as the default**. On Colab, do everything there — building, rendering, and AI video generation — while **keeping the VM live** across iterations via the Colab service (`vm_open` / `vm_sync` / `vm_run` / `vm_keep`; ask Lior before calling `vm_close`, and get his yes before opening gated tiers). Always send rendered images and videos back to this PC (via `colab-drive:` / `L:\drive\Colab` or SSH) and show them to Lior (canvas / Drive links).
 - A generation on Scenario spends credits. First show Lior the parameters, the prompt and a dry-run cost, then wait for a yes.
 - Keep `LICENSE` and `NOTICE` intact, and record fork changes in `MODIFICATIONS.md`.
 

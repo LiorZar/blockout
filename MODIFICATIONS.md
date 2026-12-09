@@ -1701,6 +1701,8 @@ Changes in this fork (2026):
   the video model makes them (`putSharedMove`; the focus moves also set the first and last marks' focus distance).
   The Inspector's move menu lists the same rows as `list_camera_moves`; `get_state` reports the camera's `move`.
 
+- `CLAUDE.md` now sets the Colab-first agent rule: ask Lior whether to build/render locally or on Colab (default: do everything — building and rendering — on a kept-live Colab VM and send back rendered images/videos).
+
 A stable or commercial distribution remains gated on upstream/trademark
 permission, platform code signing/notarization, a final FFmpeg/H.264
 distribution review, and the ordinary complete third-party compliance review.
