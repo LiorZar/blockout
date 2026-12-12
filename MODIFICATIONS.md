@@ -1783,3 +1783,9 @@ distribution review, and the ordinary complete third-party compliance review.
 - C follow-up. Avoid a second idle-to-gait fade under the explicit living idle during departure (`src/engine/mocap/inputs.ts`, `tests/unit/drama-render-blend.test.ts`).
 
 - Gate 1 capture follow-up. Wait for the first contentful paint before the initial welcome-screen screenshot in `tests/e2e/screenshots.spec.ts`; DOM setup alone can precede a capturable surface on headless Electron.
+
+## 2026-12-12 · Drama head smoothing
+
+- Follow a held prop's continuous reach when predicting its gaze target, so placing it does not switch the target at release (`src/engine/drama/apply.ts`). Bound priority focus onset and release by the same turn pace, and soften overlapping head beats (`acting.ts`).
+- Smooth generated drama walk headings across route corners and let the head anticipate the root (`src/engine/drama/heading.ts`, `src/engine/evaluate.ts`). Keep path geometry and non-drama evaluation unchanged. Pace stepped turns with a head lead in `blocking.ts`. Anchor gaze easing and focus handoffs to their cue-time poses, and account for root rotation before clamping the head offset.
+- Add the final world head yaw/pitch speed gate at 192 degrees/second, with actor/time and export-fps scaling (`src/engine/drama/check.ts`). Document it in the MCP catalog and AGENTS. Add synthetic release, corner, frame-rate and focus regressions, including reverse seeks and cut continuity (`tests/unit/drama-head.test.ts`), show the offending actor/time in the kitchen test failure, and begin short-line listener head cues promptly in addressee order (`solve.ts`, `drama-solve.test.ts`).

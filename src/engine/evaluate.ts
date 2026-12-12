@@ -27,8 +27,10 @@ import { glideWarnings, type GlideWarning } from './drama/glide'
 import { finalSampler, type FinalPose } from './mocap/final-pose'
 import { animationInput, botInput } from './mocap/inputs'
 import { seatSpots, seatUnder, seatTopOver } from './mocap/library-clips'
-import { applyActing } from './drama/apply'
+import { applyActing, gazeContext } from './drama/apply'
+import type { LookMemo } from './drama/acting'
 import { applyDramaHolds } from './drama/holds'
+import { planRouteHeading } from './drama/heading'
 import type {
   ActorMark,
   BlockingTake,
@@ -354,8 +356,22 @@ export class ShotEvaluator {
   private acted(time: number): EntityState[] {
     const entities = this.trackStates(time)
     applyHolds(this.scene.entities, entities, { time, states: this.holderAt })
-    applyActing(this.scene, this.take, entities, time)
+    applyActing(this.scene, this.take, entities, time, this.lookStartAt, this.gazeAnchors)
     return entities
+  }
+
+  private lookStarts = new Map<number, Map<string, EntityState>>()
+  private gazeAnchors = new Map<string, LookMemo>()
+
+  private lookStartAt = (entityId: string, time: number): EntityState | undefined => {
+    let states = this.lookStarts.get(time)
+    if (!states) {
+      const raw = this.trackStates(time)
+      const { props } = gazeContext(this.scene, this.take, raw, time)
+      states = new Map(raw.map(state => [state.entityId, props.get(state.entityId)?.state ?? state]))
+      this.lookStarts.set(time, states)
+    }
+    return states.get(entityId)
   }
 
   evaluateEntities(t: number): EntityState[] {
@@ -430,6 +446,19 @@ export class ShotEvaluator {
   }
   private aheadStates = new Map<number, EntityState[]>()
 
+  private routeHeadings = new WeakMap<Path, (distance: number) => number>()
+
+  private routeFacing(leg: Leg<ActorMark>): (distance: number) => number {
+    let heading = this.routeHeadings.get(leg.path)
+    if (!heading) {
+      const eased = Math.min(0.98, leg.from.easeOut + leg.to.easeIn)
+      const peakSpeed = leg.path.length / ((leg.arriveTime - leg.departTime) * (1 - eased / 2))
+      heading = planRouteHeading(leg.path, peakSpeed)
+      this.routeHeadings.set(leg.path, heading)
+    }
+    return heading
+  }
+
   /** Every entity's state at `time` from its marks, boardings and marriages (`grounded` false: a posed move's floor line skipped). */
   private trackStates(time: number, grounded = true): EntityState[] {
     const entities: EntityState[] = []
@@ -446,13 +475,16 @@ export class ShotEvaluator {
         r.leg && (r.leg.to.lockFacing || posed) && (r.leg.from.arriveHeading !== undefined || r.leg.to.arriveHeading !== undefined)
           ? r.leg
           : null
+      const route = this.take?.performanceStart !== undefined && entity.assetId.startsWith('person.') && !locked && r.leg?.to.gait === 'walk' && r.leg.to.via?.length ? r.leg : undefined
+      const routeDistance = route ? r.distanceTravelled - route.distanceBefore : 0
+      const facing = route && this.routeFacing(route)
       const heading = locked
         ? lerpAngle(
             locked.from.arriveHeading ?? locked.to.arriveHeading!,
             locked.to.arriveHeading ?? locked.from.arriveHeading!,
             easedProgress(r.legProgress, locked.from.easeOut, locked.to.easeIn)
           )
-        : (r.travelHeading ?? arriveHeading ?? this.lastTravelHeading(legs, time) ?? entity.transform.rotationY)
+        : (facing ? facing(routeDistance) : r.travelHeading ?? arriveHeading ?? this.lastTravelHeading(legs, time) ?? entity.transform.rotationY)
       // Gait: while travelling, the gait of the mark we travel toward;
       // while holding, the gait of the mark we're at.
       const gait: GaitId = r.leg ? r.leg.to.gait : (r.atMark?.gait ?? 'stand')
@@ -460,7 +492,7 @@ export class ShotEvaluator {
       // Joints: hold the mark's pose at a mark; interpolate between the
       // departure and arrival marks' poses while travelling (eased with the
       // same curve as the travel itself so limbs land with the body).
-      const joints = r.leg
+      let joints = r.leg
         ? lerpJoints(
             r.leg.from.joints,
             r.leg.to.joints,
@@ -469,6 +501,11 @@ export class ShotEvaluator {
         : r.atMark?.joints
           ? { ...r.atMark.joints }
           : undefined
+      if (route && facing) {
+        const ahead = facing(Math.min(route.path.length, routeDistance + r.speed * 0.18))
+        const lead = Math.max(-0.25, Math.min(0.25, lerpAngle(heading, ahead, 1) - heading))
+        joints = { ...joints, headY: (joints?.headY ?? 0) + lead * 0.7 }
+      }
       // Fork: on a posed move the body's lowest point travels straight from
       // keyframe to keyframe, so a body folding onto the floor never dips through it.
       const from = posed ? locked?.from : undefined

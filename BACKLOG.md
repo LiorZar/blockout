@@ -79,7 +79,8 @@
 
 ## Natural motion follow-ups (2026-12-11)
 
-- Fetch the drama clips (plan Task 1: idles by emotion, seated talk and listen, nods, turns, start/stop walks, reach and drink); until then the director falls back to `idle`, `sitChair`, `talk` and stepped turns.
+- ~~Fetch the drama clips (plan Task 1: idles by emotion, seated talk and listen, nods, turns, start/stop walks, reach and drink); until then the director falls back to `idle`, `sitChair`, `talk` and stepped turns.~~ DONE (2026-12-12: 29 clips in the local library, group `drama`, list in `.maestro/natural-motion/clips-list.md`; parse test green)
+- Wire the 29 `drama` clips into the director: pick idles and talk by emotion and stance (seated/standing), head clips for nod/shake, turn clips for stepped turns, start/stop clips at the ends of walks, pick-up/put-down/drink/pat as masked upper-body takes under the IK. Until then the director still uses the fallbacks.
 - AI text-to-motion (or video-to-motion) for verbs the clips lack.
 - Drama layers on fights (looks, posture and living holds between blows).
 - Make the `stage-drama` skill global (Lior's call).

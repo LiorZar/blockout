@@ -250,6 +250,15 @@ it('#04 one explicit focus wins across simultaneous lines and entrances', () => 
   expect(spans[0]).toMatchObject({ from: 1.5, to: 2 })
 })
 
+it('starts short-line listener looks within one export frame, addressee first', () => {
+  const s = performanceOf('', { lines: [{ id: 'short', who: 'Father', to: 'Son', text: 'No.', start: 1, end: 2.2 }] })
+  const direct = s.tracks.get(s.entityIds.Son!)!.acting!.looks![0]!
+  const other = s.tracks.get(s.entityIds.Mother!)!.acting!.looks![0]!
+  expect(direct.from + direct.lag).toBeGreaterThanOrEqual(1)
+  expect(other.from + other.lag).toBeLessThanOrEqual(1 + 1 / 24)
+  expect(direct.from + direct.lag).toBeLessThan(other.from + other.lag)
+})
+
 it('#25 gives short phrases an accent and varies breath and repeated nods', () => {
   const lines = ['[inhales] Come BACK.', '[inhales] Yes.'].map((text, i) => ({ text, who: 'Son', id: 'l' + i, start: i * 3, end: i * 3 + (i ? 0.7 : 1.3) }))
   const s = performanceOf('Son nod x2 quick at 5', { lines })

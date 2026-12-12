@@ -163,9 +163,12 @@ export function turnTo(at: V3, from: number, to: number, t0: number, o: { tempo:
   const stepped = (h0: number, start: number): Block => {
     const dd = turnDelta(h0, to)
     const T = stepTurnTime(dd, o.tempo)
-    const a = { ...posedMark(start, at, h0, liveClip(o.idle, o.phase, start)), easeOut: 0.25 }
+    // The head starts first, within the existing scheduled turn duration.
+    const lead = Math.min(0.1, T * 0.25)
+    const first = posedMark(start, at, h0, liveClip(o.idle, o.phase, start))
+    const a = { ...posedMark(start + lead, at, h0, liveClip(o.idle, o.phase, start + lead)), easeOut: 0.25 }
     const b = { ...posedMark(start + T, at, h0 + dd, liveClip(o.idle, o.phase, start + T)), easeIn: 0.25 }
-    return { marks: [a, b], end: r6(start + T) }
+    return { marks: [first, a, b], end: r6(start + T) }
   }
   const id = !o.pivot && Math.abs(d) > STEP_TURN ? turnClip(d) : undefined
   const clip = id ? mocapClip(id) : undefined

@@ -9,12 +9,20 @@
  * PURE: no DOM / three.js / Electron.
  */
 
-import { smoothstep } from '../easing'
+import { easedProgress, smoothstep } from '../easing'
 import { mulberry32 } from './blocking'
 import { EMOTIONS } from './emotions'
 import { gripOf, reachPoint } from './holds'
-import { poseEffectors, toWorld, type PersonDims } from '../skeleton'
+import { poseEffectors, poseFrames, toWorld, type PersonDims } from '../skeleton'
 import type { ActingTrack, ActState, EmotionId, EntityState, V3 } from '../types'
+
+export interface LookStart {
+  yaw: number
+  pitch: number
+  strength: number
+}
+
+export type LookMemo = WeakMap<object, LookStart>
 
 /** What a performer's acting sees at t: itself and every performer's base state (before acting). */
 export interface ActingCtx {
@@ -25,6 +33,8 @@ export interface ActingCtx {
   scale?: number
   /** Every other entity's state (props a hand reaches for), with its scale. */
   props?: Map<string, { state: EntityState; scale?: number }>
+  stateAt?: (entityId: string, t: number) => EntityState | undefined
+  lookStarts?: LookMemo
 }
 
 /** A posture preset's offsets (the ActState signs; shoulders raise, positive up). */
@@ -125,13 +135,19 @@ export function beatAt(beat: Beat, t: number): Partial<Pick<ActState, 'spine' | 
 /** The head beats at t (added into `out`); whether any is on. */
 function beatsInto(track: ActingTrack, t: number, out: ActState): boolean {
   let on = false
+  let focus = 0
+  for (const l of track.looks ?? []) {
+    const start = l.from + l.lag
+    focus = Math.max(focus, smoothstep((t - start + 0.15) / 0.15) * (1 - smoothstep((t - start) / 0.6)))
+  }
   for (const b of track.beats ?? []) {
     const r = beatAt(b, t)
     if (!r) continue
     on = true
+    const settle = b.kind === 'nod' || b.kind === 'shake' || b.kind === 'tilt' ? 1 - 0.35 * focus : 1
     if (r.spine) addV(out.spine, r.spine)
-    if (r.neck) addV(out.neck, r.neck)
-    if (r.head) addV(out.head, r.head)
+    if (r.neck) addV(out.neck, r.neck, settle)
+    if (r.head) addV(out.head, r.head, settle)
     if (r.shoulders) {
       out.shoulders.L += r.shoulders
       out.shoulders.R += r.shoulders
@@ -167,7 +183,7 @@ function headOf(state: EntityState, dims: PersonDims, scale = 1): V3 {
 }
 
 /** The yaw (counter-clockwise) and pitch (down positive) from the performer's head to a world point, in its body frame, clamped (`twist` past the clamp). */
-function lookAngles(ctx: ActingCtx, target: V3, twist = 0): { yaw: number; pitch: number } {
+function lookAngles(ctx: ActingCtx, target: V3, twist = 0): { yaw: number; pitch: number; rawYaw: number } {
   const from = headOf(ctx.self, ctx.dims, ctx.scale)
   const dx = target.x - from.x
   const dz = target.z - from.z
@@ -177,7 +193,7 @@ function lookAngles(ctx: ActingCtx, target: V3, twist = 0): { yaw: number; pitch
   const lz = dx * Math.sin(h) + dz * Math.cos(h)
   const yaw = Math.atan2(-lx, -lz)
   const pitch = -Math.atan2(target.y - from.y, Math.max(1e-6, Math.hypot(lx, lz)))
-  return { yaw: clampYaw(yaw, LOOK_YAW + twist), pitch: Math.min(LOOK_PITCH, Math.max(-LOOK_PITCH, pitch)) }
+  return { yaw: clampYaw(yaw, LOOK_YAW + twist), pitch: Math.min(LOOK_PITCH, Math.max(-LOOK_PITCH, pitch)), rawYaw: yaw }
 }
 
 /** The chest, neck and head offsets of a look at `target` (world) at weight w: the clamped turn spread 20 / 30 / 50 %. */
@@ -188,19 +204,21 @@ export function lookAt(ctx: ActingCtx, target: V3, w: number): { spine: V3; neck
 }
 
 /** Where a look span aims at t: a point, or another person's head (its base pose at t); undefined when the person isn't there. */
-function lookTarget(look: Look, ctx: ActingCtx): V3 | undefined {
+function lookTarget(look: Look, ctx: ActingCtx, t?: number): V3 | undefined {
   if ('point' in look.target) return vec(look.target.point) ? look.target.point : undefined
   const b = ctx.base.get(look.target.entityId)
-  if (b) return headOf(b.state, b.dims, b.scale)
+  if (b) return headOf(t === undefined ? b.state : ctx.stateAt?.(b.state.entityId, t) ?? b.state, b.dims, b.scale)
   const prop = ctx.props?.get(look.target.entityId)
-  return prop && gripOf(prop.state, prop.scale)
+  return prop && gripOf(t === undefined ? prop.state : ctx.stateAt?.(prop.state.entityId, t) ?? prop.state, prop.scale)
 }
 
 /** Seconds a look blends onto a new target, a small turn to a full one (a dart takes 2/3 of it), and back to the front after its span. */
 const LOOK_IN: [number, number] = [0.3, 0.6]
 const LOOK_DART = 2 / 3
-/** The longest a look's mean pace runs (rad/s), so a turn past the clamp (a seated twist) takes longer still. */
-const TURN_PACE = (120 * Math.PI) / 180
+/** Peak look speed (rad/s), with room under the final-pose gate for the clip and head beats. */
+const TURN_PACE = (160 * Math.PI) / 180
+const TURN_RAMP = 0.08
+const RELEASE_PACE = (132 * Math.PI) / 180
 const LOOK_OUT = 0.6
 
 /** A look span's glance-aways (seeded): every 3–6 s in a span over 3 s, each 0.6–1.0 s, 25–40° off to the far side (or 20° down when averting). */
@@ -227,38 +245,76 @@ function glanceAt(track: ActingTrack, i: number, look: Look, t: number): { yaw: 
 
 /**
  * The looks at t (added into `out`): each span in time order takes over
- * from the look before it as it blends in (from `from + lag`, over 0.3 s, a
- * dart 0.2 s) and hands back as it blends out (over 0.4 s after `to`), so a
- * look is continuous, closed-form in t, and returns to the front after the
- * last span.
+ * from the look before it as it blends in from `from + lag`. Both the
+ * onset and release allow enough time for the angle being turned, so a
+ * look stays continuous and returns to the front after the last span.
  */
 function looksInto(track: ActingTrack, t: number, ctx: ActingCtx | undefined, out: ActState): boolean {
   const looks = track.looks ?? []
   if (!ctx || looks.length === 0) return false
   const order = looks.map((l, i) => ({ l, i })).sort((a, b) => a.l.from + a.l.lag - (b.l.from + b.l.lag))
+  const starts = ctx.lookStarts ?? new WeakMap<object, LookStart>()
+  const head = poseFrames(ctx.dims, ctx.self.joints, ctx.self.clip).head.r
+  const baseYaw = Math.atan2(head[2]!, head[8]!)
+  const basePitch = Math.atan2(head[5]!, Math.hypot(head[2]!, head[8]!))
   let strength = 0
   let yaw = 0
   let pitch = 0
   let on = false
-  for (const { l, i } of order) {
+  for (const [index, { l, i }] of order.entries()) {
     const s = l.from + l.lag
-    if (t < s || t > l.to + LOOK_OUT) continue
+    const tail = Math.max(LOOK_OUT, Math.hypot(LOOK_YAW + Math.max(0, l.twist ?? 0) + Math.abs(baseYaw), LOOK_PITCH + Math.abs(basePitch)) / RELEASE_PACE)
+    if (t < s || t > l.to + tail) continue
     const target = lookTarget(l, ctx)
     if (!target) continue
     const twist = Math.max(0, l.twist ?? 0)
     const a = lookAngles(ctx, target, twist)
-    // A bigger turn takes longer (the head never swings more than ~8° a frame), a seated twist past the clamp too.
-    const turn = Math.hypot(a.yaw - yaw, a.pitch - pitch)
-    // A smoothstep peaks at 1.5× its mean pace: over TURN_PACE rad/s it holds ~8° a frame at 24 fps.
-    const blend = Math.max(LOOK_IN[0] + (LOOK_IN[1] - LOOK_IN[0]) * Math.min(1, turn / LOOK_YAW), turn / (l.priority ? TURN_PACE * 1.42 : TURN_PACE)) * (l.style === 'dart' ? LOOK_DART : 1)
-    const o = smoothstep((t - s) / blend) * (1 - smoothstep((t - l.to) / LOOK_OUT))
+    const initialSelf = ctx.stateAt?.(ctx.self.entityId, s)
+    const initialCtx = initialSelf ? { ...ctx, self: initialSelf } : ctx
+    let anchor = starts.get(l)
+    if (!anchor) {
+      const previous = zeroAct()
+      const base = new Map([...ctx.base].map(([id, b]) => [id, { ...b, state: ctx.stateAt?.(id, s) ?? b.state }]))
+      const props = ctx.props && new Map([...ctx.props].map(([id, p]) => [id, { ...p, state: ctx.stateAt?.(id, s) ?? p.state }]))
+      if (index) looksInto({ ...track, looks: order.slice(0, index).map(v => v.l) }, s, { ...initialCtx, base, props, lookStarts: starts }, previous)
+      anchor = { yaw: previous.spine.y + previous.neck.y + previous.head.y, pitch: previous.spine.x + previous.neck.x + previous.head.x, strength: previous.gaze?.weight ?? 0 }
+      starts.set(l, anchor)
+    }
+    const initial = lookAngles(initialCtx, lookTarget(l, initialCtx, s) ?? target, twist)
+    const endHeading = ctx.stateAt?.(ctx.self.entityId, l.to)?.heading ?? ctx.self.heading
+    const rootTurn = initialSelf ? Math.atan2(Math.sin(endHeading - initialSelf.heading), Math.cos(endHeading - initialSelf.heading)) : 0
+    const turning = Math.abs(rootTurn) > 0.01
+    const ih = initialSelf ? poseFrames(ctx.dims, initialSelf.joints, initialSelf.clip).head.r : head
+    const iy = Math.atan2(ih[2]!, ih[8]!)
+    const ip = Math.atan2(ih[5]!, Math.hypot(ih[2]!, ih[8]!))
+    // Corrective gaze also removes the clip's head tilt. Budget that motion,
+    // then ramp to a bounded speed over a few export frames.
+    const by = l.priority ? baseYaw * (1 - strength * 0.9) : 0
+    const bp = l.priority ? basePitch * (1 - strength * 0.9) : 0
+    // Anchor the duration to the cue's initial body/target poses. Recomputing
+    // it from a turning root makes the same head turn accelerate midway.
+    const turn = Math.hypot((turning ? initial.rawYaw : initial.yaw) - anchor.yaw - (l.priority ? iy * (1 - anchor.strength * 0.9) : 0), initial.pitch - anchor.pitch - (l.priority ? ip * (1 - anchor.strength * 0.9) : 0))
+    const blend = Math.max((LOOK_IN[0] + (LOOK_IN[1] - LOOK_IN[0]) * Math.min(1, turn / LOOK_YAW)) * (l.style === 'dart' ? LOOK_DART : 1), turn / TURN_PACE + TURN_RAMP)
+    const release = Math.max(LOOK_OUT, Math.hypot(a.yaw - by, a.pitch - bp) / RELEASE_PACE)
+    if (t > l.to + release) continue
+    const up = easedProgress((t - s) / blend, TURN_RAMP / blend, TURN_RAMP / blend)
+    const down = 1 - easedProgress((t - l.to) / release, 0.2, 0.2)
+    const o = up * down
     if (o <= 0) continue
     const g = glanceAt(track, i, l, t)
-    const ty = clampYaw(a.yaw + g.yaw, LOOK_YAW + twist)
+    const ty = turning ? a.rawYaw + g.yaw : clampYaw(a.yaw + g.yaw, LOOK_YAW + twist)
     const tp = Math.min(LOOK_PITCH, Math.max(-LOOK_PITCH, a.pitch + g.pitch))
-    if (l.priority) strength = Math.max(strength, o)
-    yaw += (ty - yaw) * o
-    pitch += (tp - pitch) * o
+    // The previous focus is frozen at the new cue during onset. Its own
+    // release must not accelerate a second turn underneath this one.
+    yaw = (anchor.yaw + (ty - anchor.yaw) * up) * down + yaw * (1 - down)
+    pitch = (anchor.pitch + (tp - anchor.pitch) * up) * down + pitch * (1 - down)
+    strength = (anchor.strength + ((l.priority ? 1 : 0) - anchor.strength) * up) * down + strength * (1 - down)
+    if (turning && initialSelf) {
+      const moved = Math.atan2(Math.sin(ctx.self.heading - initialSelf.heading), Math.cos(ctx.self.heading - initialSelf.heading))
+      // Ease the gaze in world space while the root catches up. Clamping
+      // before this blend would add the root and head's peak turn rates.
+      yaw = clampYaw(yaw - moved * (1 - up) * down, LOOK_YAW + twist)
+    }
     on = true
   }
   if (!on) return false

@@ -27,7 +27,7 @@ type Status = 'pass' | 'fail' | 'notApplicable' | 'unavailable'
 export interface MotionMetric {
   status?: Status
   samples?: number
-  id: 'stillness' | 'look' | 'jumps' | 'footSlide' | 'reach' | 'walk' | 'glide'
+  id: 'stillness' | 'look' | 'head' | 'jumps' | 'footSlide' | 'reach' | 'walk' | 'glide'
   pass: boolean
   worst: number
   limit: number
@@ -52,7 +52,7 @@ export interface MotionReport {
 }
 
 /** The goal limits (spec, Goals). */
-export const MOTION_LIMITS = { still: 0.5, stillSpeed: 0.003, lookLag: 0.4, lookDeg: 20, lookShare: 0.7, pelvisJump: 0.03, handJump: 0.08, fastGesture: 1.5, slide: 0.03, contact: 0.03, reach: 0.02, walkMin: 1.1, walkMax: 1.5, ramp: 0.5, walkDist: 1, glide: 0.05 }
+export const MOTION_LIMITS = { still: 0.5, stillSpeed: 0.003, lookLag: 0.4, lookDeg: 20, lookShare: 0.7, headSpeed: 192, pelvisJump: 0.03, handJump: 0.08, fastGesture: 1.5, slide: 0.03, contact: 0.03, reach: 0.02, walkMin: 1.1, walkMax: 1.5, ramp: 0.5, walkDist: 1, glide: 0.05 }
 
 const L = MOTION_LIMITS
 const d3 = (a: V3, b: V3): number => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z)
@@ -142,10 +142,20 @@ export function* checkMotionSteps(scene: Scene, shot: Shot, lines: Line[], fps =
   let lookSamples = 0
   let offCamera = 0
   let headStepDeg = 0
+  let headSamples = 0
+  let headWhere: MotionMetric['where']
   for (let f = 1; f < frames.length; f++) for (const [id, b] of frames[f]!) {
     const a = frames[f - 1]!.get(id)
-    if (a) headStepDeg = Math.max(headStepDeg, Math.hypot(angDiff(a.look, b.look), a.pitch - b.pitch) * 180 / Math.PI)
+    if (!a) continue
+    headSamples++
+    const step = Math.hypot(angDiff(a.look, b.look), a.pitch - b.pitch) * 180 / Math.PI
+    if (step > headStepDeg) {
+      headStepDeg = step
+      headWhere = { entityId: id, t: at(f) }
+    }
   }
+  const headLimit = L.headSpeed / fps
+  metrics.push({ id: 'head', pass: headStepDeg <= headLimit, worst: headStepDeg, limit: headLimit, where: headWhere, note: `head yaw/pitch change (degrees/frame), ${L.headSpeed} degrees/s maximum` })
   // Look: the share of each line (after the lag) each listener's head is on the speaker's.
   {
     let worst = 1
@@ -288,13 +298,13 @@ export function* checkMotionSteps(scene: Scene, shot: Shot, lines: Line[], fps =
     speech.push({ line: line.id ?? line.who, samples, score, status: line.still ? 'directed' : samples < 3 ? 'offCamera' : score >= 1 ? 'accent' : 'quiet' })
   }
   const total = frames.reduce((sum, row) => sum + row.size, 0)
-  const counts = { stillness: total, look: lookSamples, jumps: total, reach: c.samples, walk: walks.length, footSlide: footSamples, glide: total }
+  const counts = { stillness: total, look: lookSamples, head: headSamples, jumps: total, reach: c.samples, walk: walks.length, footSlide: footSamples, glide: total }
   for (const m of metrics) {
     m.samples = counts[m.id]
     m.status = !total || (m.id === 'reach' && c.missing) ? 'unavailable' : !m.samples ? 'notApplicable' : m.pass ? 'pass' : 'fail'
     if (!m.samples) m.note = !total ? 'No eligible actors' : m.id === 'look' ? 'Silent, solo or no eligible on-screen listener' : 'No applicable events'
   }
-  const headWarning = headStepDeg > 8 * 24 / fps ? `Fast head change: ${headStepDeg.toFixed(1)}° in one frame` : undefined
+  const headWarning = headStepDeg > headLimit ? `Fast head change: ${headStepDeg.toFixed(1)}° in one frame` : undefined
   const pass = total > 0 && metrics.every((m) => m.pass && m.status !== 'unavailable')
   return { shotId: shot.id, status: !total ? 'unavailable' : pass ? 'pass' : 'fail', frames: frames.length, speech, walks, contacts: contacts.result, headStepDeg, headWarning, offCamera, metrics, pass }
 }

@@ -832,7 +832,10 @@ export function solveDrama(doc: DramaDoc, scene: Scene, fps: number, opts: Drama
     for (const q of listeners) {
       const cue = mulberry32(q.acting.seed ^ hashId(l.id))
       const direct = q === addressee
-      const lag = r6((direct ? 0.01 : 0.07) + cue() * 0.04)
+      // A short line needs its head turn to begin promptly at the voice cue;
+      // larger reactions keep their independently staggered timing below.
+      const short = l.end - l.start < 1.8
+      const lag = r6((short ? direct ? 0.001 : 0.006 : direct ? 0.01 : 0.07) + cue() * (short ? 0.004 : 0.04))
       for (const span of speaker.cast.presence ?? [{ from: l.start, to: l.end }]) {
         const from = Math.max(span.from, l.start)
         const to = Math.min(span.to, l.end)

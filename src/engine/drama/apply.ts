@@ -6,7 +6,8 @@ import { GAITS } from '../gaits'
 import { personDims, poseEffectors, toWorld, type PersonDims } from '../skeleton'
 import { solveArmIK } from '../weapons'
 import type { ActState, BlockingTake, EntityState, Scene, V3 } from '../types'
-import { actingAt, reachesInto, zeroAct } from './acting'
+import { actingAt, reachesInto, zeroAct, type LookMemo } from './acting'
+import { GRIP_UP } from './holds'
 
 /** An acting state as joint channels (procedural bodies, a bot on a walk). */
 export function actJoints(act: ActState): Record<string, number> {
@@ -44,10 +45,8 @@ function reachJoints(dims: PersonDims, joints: Record<string, number>, act: ActS
   return out
 }
 
-/** Layer every acting track of `take` onto `states` at take time t (in place). */
-export function applyActing(scene: Scene, take: BlockingTake | undefined, states: EntityState[], t: number): void {
-  const tracks = take?.tracks.filter((tr) => tr.acting) ?? []
-  if (tracks.length === 0) return
+/** Camera-free body and held-prop predictions, also used at a look cue's time. */
+export function gazeContext(scene: Scene, take: BlockingTake | undefined, states: EntityState[], t: number) {
   const base = new Map<string, { state: EntityState; dims: PersonDims; scale?: number }>()
   const props = new Map<string, { state: EntityState; scale?: number }>()
   for (const st of states) {
@@ -61,15 +60,33 @@ export function applyActing(scene: Scene, take: BlockingTake | undefined, states
     base.set(e.id, { state: { ...st }, dims, scale: e.transform.scale })
   }
   // A look at a held prop uses a preliminary wrist, independent of this frame's look.
-  for (const tr of take!.tracks) {
+  const freeProps = new Map(props)
+  for (const tr of take?.tracks ?? []) {
     const h = tr.holds?.find((x) => t >= x.from && t < x.to)
     const prop = props.get(tr.entityId)
     const holder = h && base.get(h.by)
     if (!h || !prop || !holder) continue
     const { state, dims, scale } = holder
     const chest = poseEffectors(dims, state.joints, state.clip).chest
-    prop.state.position = toWorld({ x: (h.hand === 'L' ? -1 : 1) * dims.shoulderX, y: chest.y - 0.13, z: chest.z - 0.33 }, state.position, state.heading, scale ?? 1)
+    const rest = { x: (h.hand === 'L' ? -1 : 1) * dims.shoulderX, y: chest.y - 0.13, z: chest.z - 0.33 }
+    const prediction = zeroAct()
+    const acting = take!.tracks.find(track => track.entityId === h.by)?.acting
+    if (acting) reachesInto(acting, t, { self: state, dims, base, scale, props: freeProps }, prediction)
+    const reach = prediction.reach?.[h.hand]
+    const blend = (k: keyof V3) => rest[k] + ((reach?.target ?? rest)[k] - rest[k]) * (reach?.w ?? 0)
+    const palm = toWorld({ x: blend('x'), y: blend('y'), z: blend('z') }, state.position, state.heading, scale ?? 1)
+    // At full reach this is the independent source/destination grip, so the
+    // gaze target remains continuous when the prop changes owner.
+    props.set(tr.entityId, { ...prop, state: { ...prop.state, position: { ...palm, y: palm.y - GRIP_UP * (prop.scale ?? 1) } } })
   }
+  return { base, props }
+}
+
+/** Layer every acting track of `take` onto `states` at take time t (in place). */
+export function applyActing(scene: Scene, take: BlockingTake | undefined, states: EntityState[], t: number, stateAt?: (entityId: string, t: number) => EntityState | undefined, lookStarts?: Map<string, LookMemo>): void {
+  const tracks = take?.tracks.filter((tr) => tr.acting) ?? []
+  if (tracks.length === 0) return
+  const { base, props } = gazeContext(scene, take, states, t)
   // First freeze the acted bodies. Neither the pose of a recipient nor the
   // gaze target may depend on which performer's arm happens to solve first.
   const targets = new Map(base)
@@ -78,7 +95,9 @@ export function applyActing(scene: Scene, take: BlockingTake | undefined, states
     const self = base.get(tr.entityId)
     if (!self) continue
     const { state, dims, scale } = self
-    const act = actingAt({ ...tr.acting!, reaches: undefined }, t, { self: state, dims, base, scale, props })
+    let memo = lookStarts?.get(tr.entityId)
+    if (lookStarts && !memo) lookStarts.set(tr.entityId, (memo = new WeakMap()))
+    const act = actingAt({ ...tr.acting!, reaches: undefined }, t, { self: state, dims, base, scale, props, stateAt, lookStarts: memo })
     if (!act) continue
     acts.set(tr.entityId, act)
     const posed = { ...state }

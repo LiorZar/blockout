@@ -54,7 +54,7 @@ describe('motion check', () => {
       const shot: Shot = { ...s.shots[0]!, id: `shot-${ds.id}`, duration: ds.duration, blockingTakeId: take.id }
       const lines = DOC.lines.map((l) => ({ who: sol.entityIds[l.who]!, ...(l.to ? { to: sol.entityIds[l.to]! } : {}), start: l.start - ds.start, end: l.end - ds.start }))
       const report = checkMotion(s, shot, lines)
-      for (const m of report.metrics) expect(m.pass, `${ds.id} ${m.id}: worst ${m.worst.toFixed(3)} (limit ${m.limit}) ${m.note}`).toBe(true)
+      for (const m of report.metrics) expect(m.pass, `${ds.id} ${m.id}: worst ${m.worst.toFixed(3)} (limit ${m.limit}) ${m.where?.entityId}@${m.where?.t} ${m.note}`).toBe(true)
       expect(report.shotId).toBe(shot.id)
     }
   })

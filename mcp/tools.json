@@ -2160,7 +2160,7 @@
   {
     "name": "check_motion",
     "title": "Check the motion",
-    "description": "The natural-motion check of a shot: nobody still over 0.5 s, listeners on the speaker (20°, 70 % of each line, after 0.4 s), no one-frame pops (pelvis 3 cm, hands 8 cm), planted feet sliding at most 3 cm, reaching hands within 2 cm, walks of 1 m or more at 1.1–1.5 m/s easing 0.5 s in and out, and no glides. With dramaId, every shot of that drama and the looks from its lines; with shotId alone, that shot without the looks. Returns a report per shot, each metric's worst value against its limit and where.",
+    "description": "The natural-motion check of a shot: nobody still over 0.5 s, listeners on the speaker (20°, 70 % of each line, after 0.4 s), head yaw/pitch changes at most 192°/s (8° per frame at 24 fps, scaled by export fps), no one-frame pops (pelvis 3 cm, hands 8 cm), planted feet sliding at most 3 cm, reaching hands within 2 cm, walks of 1 m or more at 1.1–1.5 m/s easing 0.5 s in and out, and no glides. With dramaId, every shot of that drama and the looks from its lines; with shotId alone, that shot without the looks. Returns a report per shot, each metric's worst value against its limit and where.",
     "inputSchema": {
       "type": "object",
       "properties": {
