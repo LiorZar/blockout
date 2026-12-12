@@ -376,3 +376,24 @@ describe('the camera move applied, named', () => {
     expect(putSharedMove(scene, shot, 'slow-push-in', jo.id)).toBeNull()
   })
 })
+
+it('#14 keeps pre-roll out of a solo refusal and describes the visible hold', () => {
+  const { scene, shot } = fixture(2)
+  const a = person(scene, 'person.woman', 'Agatha', '#eeeeee', 25, 0)
+  const b = person(scene, 'person.man', 'Roland', '#eeeeee', 0, 0)
+  const bread = person(scene, 'prop.plate', 'Bread', '#eeeeee', 0, 0)
+  shot.camera.marks = [createCameraMark({ x: 0, y: 1, z: 5 }, 0, 0, 0, 35)]
+  const take = scene.blocking[0]!
+  take.performanceStart = 5
+  take.tracks = [
+    { entityId: a.id, marks: [createActorMark({ x: 10, y: 0, z: 0 }, -4), createActorMark({ x: 25, y: 0, z: 0 }, -1)] },
+    { entityId: b.id, marks: [createActorMark(b.transform.position, -1, 'stand')], acting: { seed: 1, beats: [{ t: 0.5, kind: 'shake', count: 1, speed: 'normal', size: 1 }] } },
+    { entityId: bread.id, marks: [createActorMark(bread.transform.position, -1, 'stand')], holds: [{ by: b.id, hand: 'L', from: -3, to: 3 }] }
+  ]
+  const before = JSON.stringify(scene)
+  const prompt = generatePrompt(scene, shot, getProfile('minimax-h3-max')!)
+  expect(prompt).not.toMatch(/Agatha|does a breathe/)
+  expect(prompt).toMatch(/shakes/)
+  expect(prompt).toMatch(/holds Bread/)
+  expect(JSON.stringify(scene)).toBe(before)
+})

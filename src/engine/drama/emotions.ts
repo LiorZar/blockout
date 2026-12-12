@@ -61,7 +61,7 @@ const LEXICON: Readonly<Record<string, EmotionId | 'breath' | 'sigh'>> = {
   calm: 'calm',
   knowing: 'calm',
   gentle: 'calm',
-  quietly: 'calm',
+  neutral: 'neutral',
   surprised: 'surprised',
   shocked: 'surprised',
   frustrated: 'frustrated',
@@ -81,16 +81,17 @@ const LEXICON: Readonly<Record<string, EmotionId | 'breath' | 'sigh'>> = {
   sighs: 'sigh'
 }
 
-/** A screenplay tag's emotion, breath or sigh: its first word the lexicon knows (null for none). */
+/** An emotion, breath or sigh. Delivery modifiers are collected separately by lineShape. */
 export function tagEmotion(tag: string): EmotionId | 'breath' | 'sigh' | null {
   for (const word of tag.toLowerCase().split(/[^a-z]+/)) {
-    const hit = LEXICON[word]
-    if (hit) return hit
+    if (Object.hasOwn(LEXICON, word)) return LEXICON[word]!
   }
   return null
 }
 
 export interface LineShape {
+  quiet: boolean
+  unknown: string[]
   emotions: { t: number; emotion: EmotionId }[]
   breaths: { t: number; kind: 'breath' | 'sigh' }[]
   phrases: { from: number; to: number }[]
@@ -143,11 +144,18 @@ export function lineShape(text: string, start: number, end: number): LineShape {
   endWord()
   const total = Math.max(1, letters)
   const at = (n: number): number => start + ((end - start) * n) / total
-  const out: LineShape = { emotions: [], breaths: [], phrases: [], stresses: [] }
+  const out: LineShape = { quiet: false, unknown: [], emotions: [], breaths: [], phrases: [], stresses: [] }
   for (const t of tags) {
-    const e = tagEmotion(t.tag)
-    if (e === 'breath' || e === 'sigh') out.breaths.push({ t: at(t.at), kind: e })
-    else if (e) out.emotions.push({ t: at(t.at), emotion: e })
+    for (const token of t.tag.split(',').map((v) => v.trim().toLowerCase())) {
+      if (token === 'quietly') {
+        out.quiet = true
+        continue
+      }
+      const e = tagEmotion(token)
+      if (e === 'breath' || e === 'sigh') out.breaths.push({ t: at(t.at), kind: e })
+      else if (e) out.emotions.push({ t: at(t.at), emotion: e })
+      else out.unknown.push(token)
+    }
   }
   let from = 0
   for (const b of [...breaks.filter((b) => b > 0 && b < letters), letters]) {

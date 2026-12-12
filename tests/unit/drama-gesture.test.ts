@@ -77,3 +77,14 @@ describe('gesture layer', () => {
     expect(BONE_INDEX.Head).toBeGreaterThan(0)
   })
 })
+
+it('#10 overlapping point and talk keep the wrist continuous', () => {
+  const s = waving()
+  s.scene.blocking[0]!.tracks[0]!.acting!.gestures = [
+    { id: 'wave', at: 1, from: 0, to: 4, weight: 0.5, mask: 'upper' },
+    { id: 'wave', at: 0, from: 1, to: 3, weight: 0.8, mask: 'arms', mirror: true }
+  ]
+  const ev = s.ev()
+  const at = (t: number) => ev.finalPoseAt(s.entities[0]!.id, t)!.points.handR
+  for (const t of [1, 3]) expect(d(at(t - 1 / 24), at(t + 1 / 24))).toBeLessThan(0.08)
+})

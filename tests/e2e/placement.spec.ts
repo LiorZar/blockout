@@ -2,7 +2,7 @@
  * e2e for qa-export B5/B6 (docs/plans/2026-10-19-fix-placement.md), clicking
  * the real UI: a just-placed set kit stays selected with its gizmo under the
  * cursor. An armed Fight Director placement must still stage on the next floor
- * click at that spot, and Follow Behind must be built around a fighter, not
+ * click at that spot, and Following shot must be built around a fighter, not
  * the selected set. With nothing armed the gizmo still owns its drag.
  * Screenshots go to $BLOCKOUT_VISUAL_DIR when it is set.
  */
@@ -81,7 +81,7 @@ test.afterAll(async () => {
   await app?.close()
 })
 
-test('a fight placement wins over the set gizmo; Follow Behind targets a fighter; the gizmo still drags', async () => {
+test('a fight placement wins over the set gizmo; Following shot targets a fighter; the gizmo still drags', async () => {
   const box = (await page.locator('.viewport-wrap canvas').boundingBox())!
   const at = (fx: number, fy: number): { x: number; y: number } => ({ x: box.x + box.width * fx, y: box.y + box.height * fy })
   const spot = at(0.5, 0.62)
@@ -132,16 +132,16 @@ test('a fight placement wins over the set gizmo; Follow Behind targets a fighter
   await selectKit()
   expect((await state()).selected).toEqual([kit.id])
 
-  // 5. Inspector → 🎥 Camera → Follow Behind → Apply move: built around a fighter.
+  // 5. Inspector → 🎥 Camera → Following shot → Apply move: built around a fighter.
   await page.getByRole('button', { name: '🎥 Camera' }).click()
   const moves = page.locator('.panel-section', { has: page.locator('.panel-title', { hasText: /^Camera moves$/ }) }).first()
-  await moves.locator('select').selectOption({ label: 'Follow Behind' })
+  await moves.locator('select').selectOption({ value: 'follow' })
   await expect(moves.locator('label').first()).not.toContainText('Downtown')
   await moves.getByRole('button', { name: 'Apply move' }).click()
   await expect.poll(async () => (await state()).trackEntityId).not.toBeNull()
   st = await state()
   expect(fighterIds).toContain(st.trackEntityId)
-  const toast = page.locator('.toast', { hasText: 'Follow Behind on' }).last()
+  const toast = page.locator('.toast', { hasText: 'Following shot on' }).last()
   await expect(toast).toBeVisible()
   await expect(toast).not.toContainText('Downtown')
   await snap('placement-3-follow-behind-fighter')

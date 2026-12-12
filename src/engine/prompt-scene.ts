@@ -23,6 +23,7 @@
 import { assetSpec } from './assets'
 import { sharedMove, sharedMoveSentence } from './camera-move-names'
 import { mirrorJoints } from './choreography'
+import { shotWindow } from './drama/shot-window'
 import { ShotEvaluator } from './evaluate'
 import { SHOT_MOVES, strikeImpacts } from './fight/moves'
 import type { FighterInput } from './fight/solve'
@@ -657,9 +658,23 @@ function travelEvents(scene: Scene, shot: Shot, ev: ShotEvaluator, skip: Set<str
     if (!e || e.excludeFromExport || skip.has(e.id) || (e.heldBy && weaponSpec(e.assetId))) continue
     const marks = [...track.marks].sort((a, b) => a.time - b.time)
     for (const { t, preset } of recognizeMotions(marks)) {
-      if (t < shot.duration) events.push({ t, entity: e, name: nameOf(e), ...motionPhrase(preset) })
+      if (t >= 0 && t < shot.duration) events.push({ t, entity: e, name: nameOf(e), ...motionPhrase(preset) })
     }
-    segs.push(...segmentsOf(e, marks, shot.duration))
+    for (const b of track.acting?.beats ?? []) {
+      const phrase = b.kind === 'shake' ? 'shakes their head' : b.kind === 'nod' ? 'nods' : b.kind === 'sigh' ? 'sighs' : ''
+      if (phrase) events.push({ t: b.t, entity: e, name: nameOf(e), phrase })
+    }
+    for (const g of track.acting?.gestures ?? [])
+      events.push({ t: g.from, entity: e, name: nameOf(e), phrase: g.id === 'point' ? 'points' : 'gestures while speaking' })
+    for (const r of track.acting?.reaches ?? []) {
+      if (r.target.point === 'mouth') events.push({ t: r.from, entity: e, name: nameOf(e), phrase: r.sip ? 'takes a sip' : 'takes a bite' })
+      if (r.target.point.startsWith('shoulder')) events.push({ t: r.from, entity: e, name: nameOf(e), phrase: 'rests a hand on a shoulder' })
+    }
+    for (const h of track.holds ?? []) {
+      const holder = scene.entities.find((x) => x.id === h.by)
+      if (holder) events.push({ t: h.from, entity: holder, name: nameOf(holder), phrase: 'holds ' + nameOf(e) })
+    }
+    if (!track.holds?.length) segs.push(...segmentsOf(e, marks, shot.duration))
   }
   const panAt = (s: Segment): number => ev.evaluate(Math.min((s.t0 + Math.min(s.t1, shot.duration)) / 2, shot.duration)).camera.pan
   const leads = chases(segs)
@@ -837,6 +852,9 @@ function cameraLines(scene: Scene, shot: Shot, ev: ShotEvaluator): string[] {
 
 export function describeShot(scene: Scene, shot: Shot): ShotWords {
   const ev = new ShotEvaluator(scene, shot)
+  const window = shotWindow(ev)
+  if (window) scene = { ...scene, entities: scene.entities.filter((e) => window.visible.has(e.id)),
+    blocking: scene.blocking.map((take) => take.id === shot.blockingTakeId ? { ...take, tracks: window.tracks } : take) }
   return { proxies: proxyLines(scene, shot), action: actionLines(scene, shot, ev), camera: cameraLines(scene, shot, ev) }
 }
 

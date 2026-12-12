@@ -21,7 +21,7 @@ import { ViewHelper } from 'three/examples/jsm/helpers/ViewHelper.js'
 import { DropInViewer, SceneFormat } from '@mkkellogg/gaussian-splats-3d'
 import { ShotEvaluator } from '@engine/evaluate'
 import { newId } from '@engine/ids'
-import { GAITS } from '@engine/gaits'
+import { animationInput } from '@engine/mocap/inputs'
 import {
   frameSubject as frameSubjectMath,
   ASPECT_RATIOS,
@@ -51,6 +51,7 @@ import { renderStable } from './stable-render'
 import { seatSpots, seatTopOver, seatUnder } from '@engine/mocap/library-clips'
 import { isMocapAsset } from '@engine/mocap/registry'
 import { loadMocapLibrary, onMocapLoaded } from '../mocap/library'
+import { registerDramaGeometry } from '../drama-geometry'
 import { botInput } from '../mocap/scene'
 
 const RAD2DEG = 180 / Math.PI
@@ -660,6 +661,7 @@ export class SceneManager {
             o.receiveShadow = true
           }
         })
+        registerDramaGeometry(rel, gltf.scene)
         visual.root.add(gltf.scene)
         visual.customLoaded = true
       })
@@ -2118,6 +2120,8 @@ export class SceneManager {
     if (!this.evaluator || !this.shot) return
     this.poseStates.clear() // fork (mocap clips): per-frame cache
     const state = this.evaluator.evaluate(t)
+    for (const v of this.visuals.values()) if (v.entity.dramaOwner)
+      v.root.visible = state.entities.some((e) => e.entityId === v.entity.id)
     const live = this.currentState()
     const puppeteering = live.recording && this.recTarget !== 'camera' ? this.recTarget : null
 
@@ -2134,10 +2138,10 @@ export class SceneManager {
       // Static entities keep their authored Y (a lamp stays on its table);
       // tracked and MARRIED entities take the evaluator's Y (a rider keeps
       // its height offset on a moving vehicle).
-      if (!this.entityHasTrack(es.entityId) && !visual.entity.attachedTo) {
+      if (!this.entityHasTrack(es.entityId) && !visual.entity.attachedTo && !visual.entity.holds?.length) {
         visual.root.position.y = visual.entity.transform.position.y
       }
-      visual.root.rotation.y = es.heading
+      visual.root.rotation.set(es.propTilt ?? 0, es.heading, 0, 'YXZ')
       const input = this.animInput(visual, es, t)
       // Fork (mocap clips): a bot's clip, scale, hands and gait crossfade (renderer/mocap/scene.ts).
       if (isMocapAsset(visual.entity.assetId)) this.botAnimInput(visual, es, input)
@@ -2250,40 +2254,7 @@ export class SceneManager {
 
   /** An entity's animation input at time t (fork: factored out of applyTime for the mocap bots' crossfades). */
   private animInput(visual: EntityVisual, es: EntityState, t: number): AnimInput {
-    // Stage-level pose (params.pose: a person sits on the bus without any
-    // marks) and manual joint offsets (params.joint_*: fight/dance poses).
-    const params = visual.entity.params
-    let gait = es.gait
-    if (!this.entityHasTrack(es.entityId) && typeof params?.pose === 'string') {
-      gait = params.pose as typeof es.gait
-    }
-    let overrides: Record<string, number> | undefined
-    if (params) {
-      for (const key of Object.keys(params)) {
-        const v = params[key]
-        if (key.startsWith('joint_') && typeof v === 'number' && v !== 0) {
-          (overrides ??= {})[key.slice(6)] = v
-        }
-      }
-    }
-    // Mark-keyframed joints (pose-per-mark choreography, interpolated by
-    // the evaluator) layer additively on the entity's static pose offsets.
-    if (es.joints) {
-      for (const [key, v] of Object.entries(es.joints)) {
-        if (v === 0) continue
-        ;(overrides ??= {})[key] = (overrides?.[key] ?? 0) + v
-      }
-    }
-    const stride = GAITS[gait].strideLength * Math.max(visual.entity.transform.scale, 0.2)
-    const phase = stride > 0 ? (es.distanceTravelled / stride) % 1 : 0
-    return {
-      gait,
-      phase,
-      speed: es.speed,
-      distance: es.distanceTravelled,
-      time: t,
-      overrides
-    }
+    return animationInput(visual.entity, es, t, this.entityHasTrack(es.entityId))
   }
 
   /** Fork (mocap clips): a bot's extra inputs; earlier times come from a camera-less evaluator (pure in t). */
@@ -2293,10 +2264,12 @@ export class SceneManager {
     const shot = this.shot
     this.poseEvaluator ??= new ShotEvaluator(scene, { ...shot, camera: { ...shot.camera, marks: [], trackEntityId: undefined } })
     const ev = this.poseEvaluator
+    input.time += ev.performanceStart
+    const bounded = (t: number) => Math.min(Math.max(0, t), shot.duration + ev.performanceStart)
     const statesAt = (time: number): EntityState[] => {
       let states = this.poseStates.get(time)
       if (!states) {
-        states = ev.evaluate(time).entities
+        states = ev.poseStatesAt(time)
         this.poseStates.set(time, states)
       }
       return states
@@ -2312,11 +2285,11 @@ export class SceneManager {
       return input
     }
     const inputAt = (t: number): AnimInput | null => {
-      const time = Math.min(Math.max(0, t), shot.duration)
+      const time = bounded(t)
       const st = statesAt(time).find((x) => x.entityId === es.entityId)
       return st ? seat(this.animInput(visual, st, time), time, st) : null
     }
-    seat(input, Math.min(Math.max(0, input.time), shot.duration), es)
+    seat(input, bounded(input.time), es)
     const held = new Set<'L' | 'R'>()
     // held-weapons: and the weapons in them (a crouch, sit or lie loop holds them in its own arms, mocap/scene.ts).
     const weapons: HeldWeapon[] = []
@@ -2327,7 +2300,7 @@ export class SceneManager {
       if (spec) weapons.push({ spec, hand: e.heldBy.hand, scale: e.transform.scale })
     }
     // Fork (chase-feet): the plant lock's earlier states (mocap/scene.ts), its grid kept per document (the evaluator).
-    const stateAt = (t: number): EntityState | null => statesAt(Math.min(Math.max(0, t), shot.duration)).find((x) => x.entityId === es.entityId) ?? null
+    const stateAt = (t: number): EntityState | null => statesAt(bounded(t)).find((x) => x.entityId === es.entityId) ?? null
     botInput(visual.entity, es, input, { inputAt, stateAt, memo: ev, fights: scene.fights, held, weapons })
   }
 

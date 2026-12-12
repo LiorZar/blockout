@@ -1764,3 +1764,22 @@ Changes in this fork (2026):
 A stable or commercial distribution remains gated on upstream/trademark
 permission, platform code signing/notarization, a final FFmpeg/H.264
 distribution review, and the ordinary complete third-party compliance review.
+
+## 2026-12-12 · Drama Director fixes
+- Guard the non-drama Fight Director, foot chase and walk against changes to the final bot poses. The three `tests/fixtures/drama/*.joints.gz` files contain only synthetic 24 fps joint positions captured on 16120a4 for `tests/unit/bot-pose-guard.test.ts`.
+
+- A. Share gait, grounding, plant and hand poses between engine, checks and viewport (`person-gait.ts`, mocap inputs, final pose, body, builders, SceneManager, evaluate, types). Add continuous grip transfers, contact diagnostics, hand reservations, imported supports and gesture layering in drama solve, memo, apply, acting, contact, holds, check, act-pose, drama-store and drama-geometry. Cover them in the synthetic performance, touch, gesture, render-blend and solve tests.
+- B. Resolve gaze priority, presence and listener timing, vary short-line accents, breath and head motion, and measure final gaze in both axes (drama focus, acting, script, solve, check, shot-window and types, look/check/solve tests).
+
+- C. Keep gait, blend and plant history on the performance clock across cuts. Clip only the presentation layer in prompt-scene and exporter. Include long beat envelopes, full walk intervals, explicit camera targets and imported mesh occlusion in evaluate, types, schema, drama modules, renderer camera, viewport, handler and staging instructions. Add cut, prompt, framing and pacing regressions.
+- D. Route around oriented set solids and check clearance. Preserve the seated descent and choose an open rise direction, face actors at cue time, resolve actual beat spans, and preflight anchors and clips in drama clearance, schedule, blocking, solve, memo and acting. Add synthetic and real-library geometry and timing checks.
+- E. Scope owned entities to their takes and bind shots by ID in drama-bindings, drama-store, store, types, schema, evaluate and viewport. Validate references, loaded targets, tags, placements and absolute cuts in drama script, acting, emotions and drama-from-ebook. Add document, undo, migration, adapter and coverage tests. Update the panel, tool catalog, handler, stage-drama references, AGENTS and BACKLOG.
+- F. Align export sampling in export-frames, check, evaluate, exporter and drama-store. Measure final heel and toe support, drift, per-hand gesture exemptions and readable speech in stance, glide, check and mocap plant-lock. Extend the unit and Electron drama checks.
+
+- Gate 1. Fix the fork's Playwright camera regressions. Flush residual pan damping before resetting the test pose in `tests/e2e/navigation.spec.ts` and select the shared `follow` ID with the current Following shot toast in `tests/e2e/placement.spec.ts`.
+
+- A and D follow-up. Account for shoulder offset on seated reaches inside the old distance cutoff in `src/engine/drama/solve.ts`. Pin both grip switches in `tests/unit/drama-solve.test.ts`.
+
+- C follow-up. Avoid a second idle-to-gait fade under the explicit living idle during departure (`src/engine/mocap/inputs.ts`, `tests/unit/drama-render-blend.test.ts`).
+
+- Gate 1 capture follow-up. Wait for the first contentful paint before the initial welcome-screen screenshot in `tests/e2e/screenshots.spec.ts`; DOM setup alone can precede a capturable surface on headless Electron.

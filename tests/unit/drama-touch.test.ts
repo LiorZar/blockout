@@ -11,6 +11,10 @@ import { personDims, poseEffectors, toWorld } from '@engine/skeleton'
 import type { ActingTrack, ActorMark, EntityState, V3 } from '@engine/types'
 import { syntheticClip } from './mocap-clip-fixture'
 import { MALE, mark, registerFixtureBots, stage } from './drama-fixture'
+import { performanceOf } from './drama-performance'
+import { registerDramaClips, kitchen } from './drama-kitchen'
+import { checkMotion } from '@engine/drama/check'
+import { solveDrama } from '@engine/drama/solve'
 
 const SEATED = { hipLX: -1.5, hipRX: -1.5, kneeL: 1.5, kneeR: 1.5 }
 
@@ -141,4 +145,42 @@ describe('touch: the arm eases in and out of a reach', () => {
     expect(pop('e')).toBeLessThan(0.015)
     expect(pop('p')).toBeLessThan(0.025)
   })
+})
+
+it('#01 every switch has full weight and is checked against its independent rest grip', () => {
+  registerDramaClips()
+  const k = kitchen()
+  k.entities.cup!.transform.position = { x: 0.2, y: 1.14, z: 3.7 }
+  const s = performanceOf('Son take cup at 0.4\nSon sip cup at 2\nSon put down cup at 5', {}, k)
+  const hold = s.holds.get(k.entities.cup!.id)![0]!
+  for (const t of [hold.from, hold.to]) {
+    const st = s.ev.evaluate(t).entities.find((e) => e.entityId === hold.by)!
+    expect(st.clip?.act?.reach?.[hold.hand]?.w).toBe(1)
+    expect(d(palm(st, hold.hand), { x: 0.2, y: 1.17, z: 3.7 })).toBeLessThanOrEqual(0.02)
+  }
+  const report = checkMotion(s.scene, s.ev.shot, [])
+  expect(report.contacts?.switches).toBe(2)
+  expect(report.contacts?.missing).toBe(0)
+  expect(report.contacts?.jump).toBeLessThanOrEqual(0.02)
+  const tr = s.shotTakes.get('s')!.tracks.find((x) => x.entityId === hold.by)!
+  tr.acting!.reaches = []
+  expect(checkMotion(s.scene, s.ev.shot, []).metrics.find((m) => m.id === 'reach')!.pass).toBe(false)
+})
+
+it('#09 put onto a custom plate keeps the original grip and follows the prop', () => {
+  registerDramaClips()
+  const k = kitchen()
+  const plate = createEntity('custom.plate', 'dish', { x: 0.1, y: 1.1, z: 3.75 })
+  plate.transform.scale = 2
+  plate.transform.rotationY = Math.PI / 2
+  k.scene.entities.push(plate)
+  k.entities.bread!.transform.position = { x: 0.2, y: 1.15, z: 3.7 }
+  const beats = 'Son take bread at 0.1\nSon look at bread at 1\nSon put down bread on dish at 4'
+  const s = performanceOf(beats, {}, k)
+  expect(s.report.warnings.some((w) => /dish/.test(w.message))).toBe(true)
+  const sol = solveDrama(s.doc, s.scene, 24, { supports: { [plate.id]: { x: 0.1, y: 1.14, z: 3.75 } } })
+  const a = sol.tracks.get(sol.entityIds.Son!)!.acting!
+  expect(a.looks![0]!.target).toEqual({ entityId: k.entities.bread!.id })
+  expect(a.reaches![0]!.grip!.y).toBeCloseTo(1.18)
+  expect(sol.tracks.get(k.entities.bread!.id)!.marks.at(-1)!.position.y).toBeCloseTo(1.14)
 })

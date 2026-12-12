@@ -8,8 +8,10 @@ import { clearMocapBodies } from '@engine/mocap/registry'
 import { createEntity } from '@engine/schema'
 import { personDims } from '@engine/skeleton'
 import type { DramaDoc, EntityState, Scene } from '@engine/types'
-import { registerFixtureBots } from './drama-fixture'
+import { MALE, registerFixtureBots } from './drama-fixture'
 import { DOC, kitchen, registerDramaClips } from './drama-kitchen'
+import { performanceOf } from './drama-performance'
+import { sitOn } from '@engine/drama/blocking'
 
 beforeAll(() => {
   registerFixtureBots()
@@ -217,4 +219,114 @@ describe('drama solve: unanchored beats follow the beat before', () => {
     }
     expect(posture.some((p) => p.emotion === 'angry')).toBe(true)
   })
+})
+
+it('#08 reserves both hands and each prop for the actual interval', () => {
+  const a = performanceOf('Mother take cup at 0.1\nFather take cup at 0.2')
+  expect(a.holds.get(a.entities.cup!.id)).toHaveLength(1)
+  expect(a.report.warnings.some((w) => w.beat === 2 && /1/.test(w.message))).toBe(true)
+  const b = performanceOf('Son put down bread at 1')
+  expect(b.report.warnings[0]?.beat).toBe(1)
+  const c = performanceOf('Mother take bread at 0\nMother sip at 3')
+  expect(c.holds.has(c.entities.cup!.id)).toBe(true)
+  const d = performanceOf('Mother take cup at 0\nMother put down cup at 2\nFather take cup at 5')
+  expect(d.holds.get(d.entities.cup!.id)).toHaveLength(2)
+})
+
+it('#04 one explicit focus wins across simultaneous lines and entrances', () => {
+  const lines = [
+    { id: 'a', who: 'Father', to: 'Son', text: 'A', start: 1, end: 3 },
+    { id: 'b', who: 'Mother', to: 'Son', text: 'B', start: 1, end: 3 }
+  ]
+  const s = performanceOf('Son look at 1, 4 at 0.5\nSon look at 1, 4 at 2', { lines })
+  const looks = s.tracks.get(s.entityIds.Son!)!.acting!.looks!
+  expect(looks.filter((l) => l.from <= 2 && l.to > 2)).toHaveLength(1)
+  expect(looks).toHaveLength(1)
+  expect(looks[0]!.target).toHaveProperty('point')
+  const cast = DOC.cast.map((c) => c.who === 'Son' ? { ...c, presence: [{ from: 1.5, to: 2 }] } : c)
+  const late = performanceOf('', { lines, cast })
+  const spans = late.tracks.get(late.entityIds.Son!)!.acting!.looks!
+  expect(spans).toHaveLength(1)
+  expect(spans[0]).toMatchObject({ from: 1.5, to: 2 })
+})
+
+it('#25 gives short phrases an accent and varies breath and repeated nods', () => {
+  const lines = ['[inhales] Come BACK.', '[inhales] Yes.'].map((text, i) => ({ text, who: 'Son', id: 'l' + i, start: i * 3, end: i * 3 + (i ? 0.7 : 1.3) }))
+  const s = performanceOf('Son nod x2 quick at 5', { lines })
+  const tr = s.tracks.get(s.entityIds.Son!)!.acting!
+  expect(tr.gestures?.some((g) => g.from < 1.3 && g.to >= 1)).toBe(true)
+  expect(new Set(tr.beats!.filter((b) => b.kind === 'breath').map((b) => b.inhale)).size).toBe(2)
+  const pitch = (t: number) => s.ev.evaluate(t).entities.find((e) => e.entityId === s.entityIds.Son)!.clip!.act!.head.x
+  expect(pitch(5.14)).toBeGreaterThan(pitch(5.42))
+})
+
+it('#19 keeps the complete six-nod cycle and settle across cuts', () => {
+  const s = performanceOf('Son nod x6 slow at 0', { shots: [{ id: 'full', start: 0, duration: 4 }, { id: 'cut', start: 3.25, duration: 1 }] })
+  const pitch = (ev: ShotEvaluator, t: number) => ev.evaluate(t).entities.find((e) => e.entityId === s.entityIds.Son)!.clip?.act?.head.x ?? 0
+  const cut = s.shotAt(1)
+  expect(pitch(s.ev, 3.3)).toBeGreaterThan(0.01)
+  for (let i = 0; i < 17; i++) expect(pitch(cut, i / 24)).toBeCloseTo(pitch(s.ev, 3.25 + i / 24), 6)
+})
+
+it('#07 preserves the sit anchor and the first descent clip mark', () => {
+  const k = kitchen()
+  const chair = k.entities.chairF!
+  const { position, scale, rotationY: heading } = chair.transform
+  const stand = sitOn({ assetId: chair.assetId, position, scale }, 0, { assetId: MALE, scale }, { heading, phase: 0 }).marks[0]!.position
+  const son = { ...DOC.cast[2]!, start: { ...stand, heading } }
+  for (const c of [son, DOC.cast[2]!]) {
+    const s = performanceOf('Son sit on father chair at 5', { cast: [c], shots: [{ id: 's', start: 0, duration: 25 }] }, kitchen())
+    const seated = s.tracks.get(s.entityIds.Son!)!.marks.filter((m) => m.clip?.id === 'standToSit')
+    expect(seated[0]!.time).toBeGreaterThanOrEqual(5)
+    expect(seated[0]!.clip!.at).toBe(0)
+    expect(seated).toHaveLength(2)
+    const hip = (t: number) => s.ev.finalPoseAt(s.entityIds.Son!, t)!.points.pelvis.y
+    expect(hip(seated[0]!.time)).toBeGreaterThan(hip((seated[0]!.time + seated[1]!.time) / 2))
+  }
+})
+
+it('#15 faces a person at cue time instead of their eventual destination', () => {
+  const k = kitchen()
+  k.scene.entities = []
+  const father = { ...DOC.cast[0]!, posture: 'stand' as const, seat: undefined }
+  const s = performanceOf('Son walk to 0, -6 at 0\nFather face Son at 1', { cast: [father, DOC.cast[2]!] }, k)
+  const facing = s.ev.evaluateEntities(3).find((e) => e.entityId === s.entityIds.Father)!.heading
+  expect(Math.cos(facing)).toBeLessThan(0)
+})
+
+it('#16 serializes unanchored actions after actual speech and checks every conflict', () => {
+  const lines = [{ id: 'L1', who: 'Son', start: 5, end: 7, text: 'Yes' }]
+  const s = performanceOf('Son say L1\nSon nod\nSon shake head\nSon walk to 0, 9', { lines })
+  const a = s.tracks.get(s.entityIds.Son!)!.acting!.beats!
+  expect(a.find((b) => b.kind === 'nod')!.t).toBeGreaterThanOrEqual(7)
+  expect(a.find((b) => b.kind === 'shake')!.t).toBeGreaterThan(7.4)
+  expect(() => performanceOf('Mother say L1', { lines })).toThrow(/L1/)
+  const r = performanceOf('Son walk to 0, 14 at 5', { lines: [{ ...lines[0]!, start: 2 }], shots: [{ id: 'a', start: 0, duration: 7 }] })
+  expect(r.report.warnings.some((w) => w.line === 'L1')).toBe(true)
+  expect(r.report.warnings.some((w) => /outside|past/.test(w.message))).toBe(true)
+  expect(performanceOf('Son listen\nSon stop').report.warnings.length).toBeGreaterThanOrEqual(2)
+})
+
+it('#17 diagnoses unresolved anchors and missing clips before staging', () => {
+  expect(() => performanceOf('', { cast: [{ ...DOC.cast[0]!, seat: 'lost' }] })).toThrow(/cast.*lost/)
+  const k = kitchen()
+  k.scene.entities = k.scene.entities.filter((e) => e.id !== k.entities.door!.id)
+  expect(() => performanceOf('Son walk to door', {}, k)).toThrow(/1.*door/)
+  expect(() => performanceOf('Son point at Father')).toThrow(/1.*point/)
+  clearMocapClips()
+  try {
+    expect(() => performanceOf('Son sit on father chair at 5')).toThrow(/sitChair|standToSit/)
+  } finally { registerDramaClips() }
+})
+
+it('#01 prepares a seated grip near the reach limit before each switch', () => {
+  const k = kitchen()
+  k.entities.cup!.transform.position = { x: 0.46, y: 0.77, z: 0 }
+  const s = performanceOf('Mother sip cup at 0.4', {}, k)
+  const tr = s.tracks.get(s.entityIds.Mother!)!
+  for (const reach of tr.acting!.reaches!.filter((r) => r.target.point === 'grip')) {
+    const press = reach.from + 0.5
+    expect(tr.acting!.posture?.some((a) => a.lean && a.lean > 0 && a.lean <= 0.55 && a.from < press && press <= a.to)).toBe(true)
+  }
+  expect(tr.marks.every((m) => m.gait !== 'walk')).toBe(true)
 })

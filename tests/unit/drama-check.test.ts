@@ -8,6 +8,7 @@ import { createEntity } from '@engine/schema'
 import type { Scene, Shot } from '@engine/types'
 import { FEMALE, MALE, mark, registerFixtureBots, stage } from './drama-fixture'
 import { DOC, kitchen, registerDramaClips } from './drama-kitchen'
+import { performanceOf } from './drama-performance'
 
 beforeAll(() => {
   registerFixtureBots()
@@ -57,4 +58,42 @@ describe('motion check', () => {
       expect(report.shotId).toBe(shot.id)
     }
   })
+})
+
+it('#04 counts vertical error against explicit focus and #03 detects head reversals', () => {
+  const s = stage([{ assetId: MALE, marks: [
+    mark(0, { x: 0, y: 0, z: 0 }, { clip: { id: 'idle', at: 0 }, joints: { headY: -0.65 } }),
+    mark(1 / 24, { x: 0, y: 0, z: 0 }, { clip: { id: 'idle', at: 0 }, joints: { headY: 0.65 } })
+  ] }], 2)
+  const tr = s.scene.blocking[0]!.tracks[0]!
+  tr.acting = { seed: 1, looks: [{ from: 0, to: 2, target: { point: { x: 0, y: 8, z: -0.1 } }, lag: 0 }] }
+  const report = checkMotion(s.scene, s.shot, [{ who: 'voice', start: 0, end: 2 }])
+  expect(report.metrics.find((m) => m.id === 'look')!.pass).toBe(false)
+  expect(report.headStepDeg).toBeGreaterThan(30)
+})
+
+it('#23 measures a single entrance across two incomplete shot windows', () => {
+  const empty = kitchen()
+  empty.scene.entities = empty.scene.entities.filter((e) => e.assetId === 'furniture.chair')
+  for (const chair of empty.scene.entities) chair.transform.position.x = 6
+  const s = performanceOf('Son walk to 0, -4.65 at 0', { shots: [{ id: 'a', start: 0, duration: 2.5 }, { id: 'b', start: 2.5, duration: 6 }] }, empty)
+  const runs = [0, 1].map((i) => checkMotion(s.scene, s.shotAt(i).shot, []).metrics.find((m) => m.id === 'walk')!)
+  expect(runs.every((r) => r.pass)).toBe(true)
+  expect(runs[0]!.note).toContain('1.30 m/s')
+  expect(runs[0]!.note).toBe(runs[1]!.note)
+})
+
+it('#27 scores the thirty exported frames and never the endpoint', () => {
+  const s = stage([{ assetId: MALE, marks: [mark(0, { x: 0, y: 0, z: 0 })] }], 1)
+  s.shot.fps = 30
+  expect(checkMotion(s.scene, s.shot, []).frames).toBe(30)
+  s.shot.duration = 0.035
+  expect(checkMotion(s.scene, s.shot, []).frames).toBe(1)
+})
+
+it('#25 a breathing actor can still lack a readable speech cue', () => {
+  const s = stage([{ assetId: MALE, marks: [mark(0, { x: 0, y: 0, z: 0 }, { clip: { id: 'breathe', at: 0, live: true } })] }], 2)
+  const l = { who: s.entities[0]!.id, start: 0, end: 2, text: 'NO.' }
+  expect(checkMotion(s.scene, s.shot, [l]).speech?.[0]?.status).toBe('quiet')
+  expect(checkMotion(s.scene, s.shot, [{ ...l, still: true }]).speech?.[0]?.status).toBe('directed')
 })

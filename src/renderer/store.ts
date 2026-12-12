@@ -158,7 +158,7 @@ interface BlockoutState {
   setTime(time: number): void
 
   /* --- document mutations (all undoable) --- */
-  mutate(label: string, fn: (doc: ProjectDoc) => void): void
+  mutate(label: string, fn: (doc: ProjectDoc) => void, options?: { coalesce?: boolean }): void
   undo(): void
   redo(): void
 
@@ -948,7 +948,7 @@ export const useStore = create<BlockoutState>((set, get) => ({
   },
   setTime: (time) => set({ time }),
 
-  mutate(label, fn) {
+  mutate(label, fn, options) {
     const { doc, undoStack, exportProgress } = get()
     if (!doc) return
     // Fork (fight-speed): a planning run (fight-offthread.ts offThread) edits a throwaway copy: it commits nothing.
@@ -965,8 +965,8 @@ export const useStore = create<BlockoutState>((set, get) => ({
     const next = structuredClone(doc)
     fn(next)
     const now = Date.now()
-    const coalesce = label === lastMutateLabel && now - lastMutateAt < COALESCE_MS
-    lastMutateLabel = label
+    const coalesce = options?.coalesce !== false && label === lastMutateLabel && now - lastMutateAt < COALESCE_MS
+    lastMutateLabel = options?.coalesce === false ? '' : label
     lastMutateAt = now
     if (coalesce) {
       // Keep the snapshot taken at the start of the swipe; just move the doc.
@@ -1508,15 +1508,15 @@ export const useStore = create<BlockoutState>((set, get) => ({
   },
 
   stageDrama(input) {
-    return stageDramaIn({ scene: () => get().scene(), sceneId: get().sceneId, mutate: (l, fn) => get().mutate(l, fn) }, input)
+    return stageDramaIn({ scene: () => get().scene(), sceneId: get().sceneId, mutate: (l, fn) => get().mutate(l, fn, { coalesce: false }) }, input)
   },
 
   updateDrama(dramaId, script, check) {
-    return updateDramaIn({ scene: () => get().scene(), sceneId: get().sceneId, mutate: (l, fn) => get().mutate(l, fn) }, dramaId, script, undefined, check)
+    return updateDramaIn({ scene: () => get().scene(), sceneId: get().sceneId, mutate: (l, fn) => get().mutate(l, fn, { coalesce: false }) }, dramaId, script, undefined, check)
   },
 
   deleteDrama(dramaId) {
-    deleteDramaIn({ scene: () => get().scene(), sceneId: get().sceneId, mutate: (l, fn) => get().mutate(l, fn) }, dramaId)
+    deleteDramaIn({ scene: () => get().scene(), sceneId: get().sceneId, mutate: (l, fn) => get().mutate(l, fn, { coalesce: false }) }, dramaId)
   },
 
   deleteFight(fightId) {

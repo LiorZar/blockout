@@ -261,6 +261,8 @@ function migrateProject(doc: ProjectDoc): ProjectDoc {
     sanitizeClipMarks(scene)
     // Fork (natural-motion): acting tracks — malformed entries are dropped.
     sanitizeActing(scene)
+    if (Array.isArray(scene.blocking)) for (const take of scene.blocking)
+      if (take && typeof take === 'object' && !Number.isFinite(take.performanceStart)) delete take.performanceStart
     sanitizeDramaHolds(scene)
     sanitizeDramas(scene)
     // Fork: scripted fights (src/engine/fight/) — missing or malformed → [].

@@ -85,6 +85,7 @@ export interface Transform {
 }
 
 export interface Entity {
+  dramaOwner?: string
   id: string
   /** Catalog asset id, e.g. 'person.man', 'vehicle.suv', or 'custom.<uuid>'. */
   assetId: string
@@ -117,6 +118,9 @@ export interface Entity {
 
 /** Fork (natural-motion): a prop in a hand from `from` to `to` (seconds). */
 export interface HoldSpan {
+  source?: V3
+  destination?: V3
+  beat?: number
   by: string
   hand: 'L' | 'R'
   from: number
@@ -293,12 +297,12 @@ export type ReachPoint = 'shoulderL' | 'shoulderR' | 'handL' | 'handR' | 'back' 
  */
 export interface ActingTrack {
   seed: number
-  posture?: { from: number; to: number; emotion: EmotionId; weight: number }[]
-  gestures?: { id: string; at: number; from: number; to: number; weight: number; mask: ActMask; mirror?: boolean }[]
-  beats?: { t: number; kind: 'nod' | 'shake' | 'tilt' | 'emphasis' | 'breath' | 'sigh'; count: number; speed: 'quick' | 'normal' | 'slow'; size: number }[]
+  posture?: { from: number; to: number; emotion: EmotionId; weight: number; lean?: number }[]
+  gestures?: { id: string; at: number; from: number; to: number; weight: number; mask: ActMask; mirror?: boolean; automatic?: boolean; hand?: 'L' | 'R' }[]
+  beats?: { t: number; kind: 'nod' | 'shake' | 'tilt' | 'emphasis' | 'breath' | 'sigh'; count: number; speed: 'quick' | 'normal' | 'slow'; size: number; inhale?: number; exhale?: number }[]
   /** `twist` (rad): yaw past the ±70° clamp the chest may add, all on the spine (a seated body turning in its chair). */
-  looks?: { from: number; to: number; target: { entityId: string } | { point: V3 }; lag: number; style?: 'hold' | 'avert' | 'dart'; twist?: number }[]
-  reaches?: { from: number; to: number; hand: 'L' | 'R'; target: { entityId: string; point: ReachPoint }; in: number; out: number }[]
+  looks?: { from: number; to: number; target: { entityId: string } | { point: V3 }; lag: number; priority?: number; line?: string; style?: 'hold' | 'avert' | 'dart'; twist?: number }[]
+  reaches?: { from: number; to: number; hand: 'L' | 'R'; target: { entityId: string; point: ReachPoint }; in: number; out: number; grip?: V3; sip?: boolean }[]
 }
 
 /**
@@ -309,11 +313,14 @@ export interface ActingTrack {
  * (positive up).
  */
 export interface ActState {
+  lean?: number
+  gaze?: { yaw: number; pitch: number; weight: number }
   spine: V3
   neck: V3
   head: V3
   shoulders: { L: number; R: number }
-  gesture?: { id: string; t: number; mirror?: boolean; w: number; mask: ActMask }
+  gesture?: { id: string; t: number; mirror?: boolean; w: number; mask: ActMask; hand?: 'L' | 'R' }
+  layers?: NonNullable<ActState['gesture']>[]
   /** The reaching hands' targets, entity-local (metres, the body's own frame), their weights, and the elbow's (ahead, `we`). */
   reach?: Partial<Record<'L' | 'R', { target: V3; w: number; we?: number }>>
 }
@@ -324,6 +331,8 @@ export interface ActState {
  * variant forks the take.
  */
 export interface BlockingTake {
+  performanceStart?: number
+  dramaEntities?: string[]
   id: string
   name: string
   tracks: EntityTrack[]
@@ -463,6 +472,8 @@ export interface FightDoc {
 
 /** Fork (natural-motion): a drama's performer (src/engine/drama/script.ts). Missing entities are spawned as mocap bots. */
 export interface DramaCast {
+  roleId?: string
+  presence?: { from: number; to: number }[]
   who: string
   entityId?: string
   assetId: string
@@ -476,6 +487,7 @@ export interface DramaCast {
 
 /** Fork (natural-motion): a spoken line, its voice span in scene seconds; the text keeps its tags and capitals. */
 export interface DramaLine {
+  still?: boolean
   id: string
   who: string
   to?: string
@@ -487,6 +499,7 @@ export interface DramaLine {
 
 /** Fork (natural-motion): a storyboard shot: a camera window into the performance (scene seconds). */
 export interface DramaShot {
+  cameraFromShotId?: string
   id: string
   start: number
   duration: number
@@ -521,6 +534,9 @@ export interface DramaScript {
 
 /** Fork (natural-motion): a staged drama: its script and the Blockout shot each storyboard shot became. */
 export interface DramaDoc extends DramaScript {
+  bindings?: Record<string, string>
+  setIds?: Record<string, string>
+  takeIds?: Record<string, string>
   id: string
   shotIds: Record<string, string>
 }
@@ -560,6 +576,9 @@ export interface ProjectDoc {
 
 /** Result of evaluating one entity at time t. */
 export interface EntityState {
+  acting?: ActState
+  dramaMotion?: true
+  propTilt?: number
   entityId: string
   position: V3
   /** Travel heading (yaw). */

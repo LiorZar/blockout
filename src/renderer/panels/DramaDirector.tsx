@@ -89,8 +89,12 @@ export function DramaDirector(): JSX.Element {
       const doc = sc?.dramas?.find((d) => d.id === r.dramaId)
       if (sc && doc)
         void dramaMetricsAsync(sc, doc).then((metrics) => {
-          if (lastDramaId !== r.dramaId) return
+          if (lastResult !== r || lastDramaId !== r.dramaId || useStore.getState().scene() !== sc) return
           setResult({ ...r, report: { ...r.report, metrics } })
+          if (!metrics.length || metrics.some((m) => m.status === 'unavailable')) {
+            toast('Motion check incomplete. Review missing shots or actors.', 'info')
+            return
+          }
           const failing = metrics.filter((m) => !m.pass).length
           toast(failing ? `${failing} of ${metrics.length} shots miss a motion goal.` : 'Every shot passes the motion check.', failing ? 'info' : 'success')
         })
@@ -175,9 +179,13 @@ export function DramaDirector(): JSX.Element {
           {result.report.metrics.map((m, i) => (
             <div key={m.shotId} style={{ marginTop: 4 }}>
               <strong>{result.shots[i]?.dramaShot ?? m.shotId}</strong>{' '}
+              {m.headWarning && <div>{m.headWarning}</div>}
+              {m.speech?.filter((v) => v.status === 'quiet').map((v) => <div key={v.line}>{v.line} · no visible accent</div>)}
+              {m.framing?.map((v) => <div key={v}>{v}</div>)}
+              {m.note && <span>{m.note}</span>}
               {m.metrics.map((x) => (
-                <span key={x.id} className={`drama-metric ${x.pass ? 'pass' : 'fail'}`} title={x.note} style={{ marginRight: 6, color: x.pass ? 'var(--ok, #46a758)' : 'var(--warning, #f5a524)' }}>
-                  {x.id} {x.pass ? 'pass' : 'fail'}
+                <span key={x.id} className={`drama-metric ${x.status}`} title={x.note} style={{ marginRight: 6, color: x.pass ? 'var(--ok, #46a758)' : 'var(--warning, #f5a524)' }}>
+                  {x.id} {x.status === 'notApplicable' ? 'n/a' : x.status} ({x.samples})
                 </span>
               ))}
             </div>

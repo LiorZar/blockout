@@ -13,7 +13,7 @@ import { BLEND } from '../mocap/clip-marks'
 import type { MocapDims } from '../mocap/fk'
 import { motionRun, seatTopOver, type SeatSpot } from '../mocap/library-clips'
 import { qrot } from '../mocap/quat'
-import { headingOf } from '../path'
+import { headingOf, Path } from '../path'
 import { personDims } from '../skeleton'
 import type { ActorMark, MarkClip, V3 } from '../types'
 
@@ -103,12 +103,17 @@ export function walkTiming(d: number, pace: number): { T: number; e: number } {
  * departure mark carrying the ease out (it joins the mark before it) and a
  * plain `walk` arrival, no clip, so the gait loop steps every metre.
  */
-export function walkTo(from: V3, to: V3, t0: number, o: { tempo: number }): Block {
-  const d = Math.hypot(to.x - from.x, to.z - from.z)
-  const { T, e } = walkTiming(d, walkPace(o.tempo))
+export function walkTo(from: V3, to: V3, t0: number, o: { tempo: number; via?: V3[] }): Block {
+  const path = o.via?.length ? new Path([from, ...o.via, to]) : undefined
+  const d = path?.length ?? Math.hypot(to.x - from.x, to.z - from.z)
+  const { T, e } = walkTiming(d, d < 0.8 ? Math.min(0.86, d * 2.1) : walkPace(o.tempo))
   const heading = headingOf({ x: to.x - from.x, y: 0, z: to.z - from.z })
   const depart: ActorMark = { id: '', time: r6(t0), hold: 0, easeIn: 0, easeOut: e, position: { ...from }, gait: 'stand' }
   const arrive: ActorMark = { id: '', time: r6(t0 + T), hold: 0, easeIn: e, easeOut: 0, position: { ...to }, gait: 'walk', arriveHeading: heading }
+  if (path) {
+    arrive.via = o.via
+    arrive.arriveHeading = path.headingAt(d)
+  }
   return { marks: [depart, arrive], end: r6(t0 + T) }
 }
 
@@ -152,7 +157,7 @@ function turnClip(d: number): string | undefined {
  * the posed turn); beyond it the turn clip plays (crossfaded in and out) and
  * any turn left over is stepped. Never a snap.
  */
-export function turnTo(at: V3, from: number, to: number, t0: number, o: { tempo: number; idle: string; phase: number; body?: Body }): Block {
+export function turnTo(at: V3, from: number, to: number, t0: number, o: { tempo: number; idle: string; phase: number; body?: Body; pivot?: boolean }): Block {
   const d = turnDelta(from, to)
   if (Math.abs(d) < 1e-4) return { marks: [], end: t0 }
   const stepped = (h0: number, start: number): Block => {
@@ -162,7 +167,7 @@ export function turnTo(at: V3, from: number, to: number, t0: number, o: { tempo:
     const b = { ...posedMark(start + T, at, h0 + dd, liveClip(o.idle, o.phase, start + T)), easeIn: 0.25 }
     return { marks: [a, b], end: r6(start + T) }
   }
-  const id = Math.abs(d) > STEP_TURN ? turnClip(d) : undefined
+  const id = !o.pivot && Math.abs(d) > STEP_TURN ? turnClip(d) : undefined
   const clip = id ? mocapClip(id) : undefined
   if (!id || !clip) return stepped(from, t0)
   const m = o.body ? personDims(o.body.assetId, o.body.params).mocap : undefined

@@ -187,7 +187,7 @@ function sink(f: PlantFoot, c: Flat): number {
  * the other foot is down and not stepping, the one further off first. `k` is
  * the bot's height multiplier.
  */
-export function plantCorrection(samples: readonly PlantSample[], k = 1): PlantShift {
+export function plantCorrection(samples: readonly PlantSample[], k = 1, maxDrop = DROP): PlantShift {
   // Per foot: its correction, its lift, and what it is easing out over (a swing, or a step `step` high).
   const feet = (['L', 'R'] as const).map((side) => ({ side, c: { x: 0, z: 0 } as Flat, up: 0, ease: null as { c: Flat; t: number; step?: number } | null }))
   type Foot = (typeof feet)[number]
@@ -225,7 +225,7 @@ export function plantCorrection(samples: readonly PlantSample[], k = 1): PlantSh
         const next = standsOn(a, k) ? { x: f.c.x - (b[on].x - a[on].x), z: f.c.z - (b[on].z - a[on].z) } : f.c
         f.ease = null
         // Out of reach: it steps off from where it stood.
-        if (sink(b, next) > DROP * k) step(f, f.c, t0, s.t)
+        if (sink(b, next) > maxDrop * k) step(f, f.c, t0, s.t)
         else {
           f.c = next
           held.push(f)
@@ -266,7 +266,7 @@ export function plantMoves(shift: PlantShift): boolean {
  * most DROP; the other foot then kept where the pose has it), or the pose
  * itself when none moves.
  */
-export function plantPose(m: MocapDims, pose: MocapPose, shift: PlantShift, heading: number): MocapPose {
+export function plantPose(m: MocapDims, pose: MocapPose, shift: PlantShift, heading: number, maxDrop = DROP): MocapPose {
   if (!plantMoves(shift)) return pose
   const c = Math.cos(heading)
   const s = Math.sin(heading)
@@ -287,7 +287,7 @@ export function plantPose(m: MocapDims, pose: MocapPose, shift: PlantShift, head
     const A = P[leg[2]]!
     drop = Math.max(drop, sinkFor(H, A, T, Math.hypot(K.x - H.x, K.y - H.y, K.z - H.z) + Math.hypot(A.x - K.x, A.y - K.y, A.z - K.z)))
   }
-  drop = Math.min(DROP * m.k, drop)
+  drop = Math.min(maxDrop * m.k, drop)
   const Pd = drop > 0 ? P.map((p) => ({ x: p.x, y: p.y - drop, z: p.z })) : P
   const G = [...pose.G]
   for (const { leg, moves, T } of aims) if (moves || drop > 0) reachLeg(G, Pd, leg, T, pose.G[leg[2]]!, pose.G[leg[3]]!)

@@ -2064,13 +2064,13 @@
   {
     "name": "stage_drama",
     "title": "Stage a drama",
-    "description": "Stage a drama scene from a drama script as one continuous performance: walks that step and ease in and out, turns, sits and rises on the scene's seats, living holds that breathe, listeners looking at the speaker, the speaker gesturing on some phrases, nods, emphasis on CAPITAL words, posture from the line tags' emotions, hands on shoulders, props taken, sipped and put down. Each storyboard shot becomes a Blockout shot (named by its id, reused when one exists) on its own take, a window into the same performance, so cuts match. Missing cast spawn as mocap bots. Returns { dramaId, shots, report } with the director's notes, warnings and the motion check of every shot. A beat that doesn't parse is an error naming its line and word, and nothing changes.",
+    "description": "Stage a drama scene from a drama script as one continuous performance: walks that step and ease in and out, turns, sits and rises on the scene's seats, living holds that breathe, listeners looking at the speaker, the speaker gesturing on some phrases, nods, emphasis on CAPITAL words, posture from the line tags' emotions, hands on shoulders, props taken, sipped and put down. Each storyboard shot becomes a Blockout shot (owned by ID, with a unique display name) on its own take, a window into the same performance, so cuts match. Missing cast spawn as mocap bots. Returns { dramaId, entityIds (role to ID), shots, report } with the director's notes, warnings and the motion check of every shot. A beat that doesn't parse is an error naming its line and word, and nothing changes.",
     "inputSchema": {
       "type": "object",
       "properties": {
         "script": {
           "type": "object",
-          "description": "A drama script: { name, seed, cast: [{ who, assetId (person.mocapMale / person.mocapFemale), build?, height?, entityId?, start: { x, z, heading (rad) }, posture: stand|sit, seat? (a seat's label) }], lines: [{ id, who, to?, text (tags and CAPITALS kept), start, end (scene seconds), emotion?: [{ t, emotion }] }], beats: one beat per line in the beat grammar (list_drama_verbs), shots: [{ id, start, duration, size?, angle?, movement?, subjects?, action? }] }."
+          "description": "A drama script: { name, seed, set?: [{ assetId, label, x, z, y?, scale?, rotationDeg? }], cast: [{ who, roleId?, presence?: [{ from, to }], assetId (person.mocapMale / person.mocapFemale), build?, height?, entityId?, start: { x, z, heading (rad) }, posture: stand|sit, seat? (a seat's label) }], lines: [{ id, who, to?, text (tags and CAPITALS kept), start, end (scene seconds), still?, emotion?: [{ t, emotion }] }], beats: one beat per line in the beat grammar (list_drama_verbs), shots: [{ id, start, duration, cameraFromShotId?, size?, angle?, movement?, subjects?, action? }] }."
         }
       },
       "required": [
@@ -2092,7 +2092,7 @@
         },
         "script": {
           "type": "object",
-          "description": "A drama script: { name, seed, cast: [{ who, assetId (person.mocapMale / person.mocapFemale), build?, height?, entityId?, start: { x, z, heading (rad) }, posture: stand|sit, seat? (a seat's label) }], lines: [{ id, who, to?, text (tags and CAPITALS kept), start, end (scene seconds), emotion?: [{ t, emotion }] }], beats: one beat per line in the beat grammar (list_drama_verbs), shots: [{ id, start, duration, size?, angle?, movement?, subjects?, action? }] }."
+          "description": "A drama script: { name, seed, set?: [{ assetId, label, x, z, y?, scale?, rotationDeg? }], cast: [{ who, roleId?, presence?: [{ from, to }], assetId (person.mocapMale / person.mocapFemale), build?, height?, entityId?, start: { x, z, heading (rad) }, posture: stand|sit, seat? (a seat's label) }], lines: [{ id, who, to?, text (tags and CAPITALS kept), start, end (scene seconds), still?, emotion?: [{ t, emotion }] }], beats: one beat per line in the beat grammar (list_drama_verbs), shots: [{ id, start, duration, cameraFromShotId?, size?, angle?, movement?, subjects?, action? }] }."
         }
       },
       "required": [

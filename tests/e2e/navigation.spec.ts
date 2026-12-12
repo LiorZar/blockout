@@ -41,6 +41,11 @@ async function snap(name: string): Promise<void> {
 async function resetView(): Promise<void> {
   await page.evaluate(() => {
     const sm = (window as any).__blockout_scene
+    // Flush the last pan's inertial offset before installing the test pose.
+    const damping = sm.controls.enableDamping
+    sm.controls.enableDamping = false
+    sm.controls.update()
+    sm.controls.enableDamping = damping
     sm.freeCam.position.set(9, 7, 9)
     sm.controls.target.set(0, 1, 0)
     sm.controls.update()

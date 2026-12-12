@@ -7,6 +7,8 @@ import { registerClipTake, registerMocapTemplate } from '@renderer/mocap/library
 import { checkMotion } from '@engine/drama/check'
 import { validateScript } from '@engine/drama/script'
 import { solveDrama } from '@engine/drama/solve'
+import { segmentHits, solidsFor } from '@engine/drama/clearance'
+import { toWorld } from '@engine/skeleton'
 import { ShotEvaluator } from '@engine/evaluate'
 import { clearMocapClips } from '@engine/mocap/clip'
 import { clearMocapBodies } from '@engine/mocap/registry'
@@ -73,13 +75,37 @@ describe.skipIf(!HAS_LIBRARY)('the drama test scene on the real library', () => 
       const take = sol.shotTakes.get(ds.id)!
       s.blocking.push(take)
       const shot: Shot = { ...s.shots[0]!, id: `shot-${ds.id}`, duration: ds.duration, blockingTakeId: take.id }
-      const lines = doc.lines.map((l) => ({ who: sol.entityIds[l.who]!, ...(l.to ? { to: sol.entityIds[l.to]! } : {}), start: l.start - ds.start, end: l.end - ds.start }))
+      const lines = doc.lines.map((l) => ({ ...l, who: sol.entityIds[l.who]!, ...(l.to ? { to: sol.entityIds[l.to]! } : {}), start: l.start - ds.start, end: l.end - ds.start }))
       // The timeline lists glides on every edit (a fresh evaluator, the clip caches warm): it must stay cheap.
       new ShotEvaluator(s, shot).glides()
       const g0 = performance.now()
       new ShotEvaluator(s, shot).glides()
       glideMs = Math.max(glideMs, performance.now() - g0)
       const report = checkMotion(s, shot, lines)
+      const ev = new ShotEvaluator(s, shot)
+      const table = solidsFor(s).find((b) => b.name === 'table')!
+      const clashes = new Map<string, number[]>()
+      for (let f = 0; f < Math.round(shot.duration * shot.fps); f++) {
+        const t = f / shot.fps
+        const states = ev.evaluateEntities(t)
+        for (const id of Object.values(sol.entityIds)) {
+          const st = states.find((v) => v.entityId === id)!
+          const { frames, points } = ev.finalPoseAt(id, t, states)!
+          for (const [key, a, b] of [
+            ['torso', points.pelvis, points.chest],
+            ['left', toWorld(frames.hipL.p, st.position, st.heading, 1), points.kneeL],
+            ['right', toWorld(frames.hipR.p, st.position, st.heading, 1), points.kneeR]
+          ] as const) if (segmentHits(table, a, b, 0, true)) {
+            const label = id + ' ' + key
+            const hits = clashes.get(label) ?? []
+            hits.push(f)
+            clashes.set(label, hits)
+          }
+        }
+      }
+      for (const [key, hits] of clashes) {
+        failures.push(`${ds.id} ${key} crosses table at frames ${hits[0]}–${hits.at(-1)}`)
+      }
       for (const m of report.metrics) {
         console.log(`[drama-real] ${ds.id} ${m.id}: worst ${m.worst.toFixed(3)} / ${m.limit} ${m.pass ? 'pass' : 'FAIL'}${m.where ? ` (${m.where.entityId} @ ${m.where.t.toFixed(2)} s)` : ''} ${m.note}`)
         if (!m.pass) failures.push(`${ds.id} ${m.id} ${m.worst.toFixed(3)}`)

@@ -15,6 +15,7 @@ import { assetSpec } from '@engine/assets'
 import type { SetBox } from '@engine/camera-clear'
 import type { FightObstacle } from '@engine/fight/obstacles'
 import type { BlockingTake, Entity, Scene } from '@engine/types'
+import { customPieces } from './drama-geometry'
 import { buildAsset } from './viewport/builders'
 
 const BAND_LO = 0.2
@@ -99,6 +100,10 @@ type CameraPiece = Footprint & { y0: number; y1: number }
 const cameraCache = new Map<string, CameraPiece[]>()
 
 function cameraPieces(e: Entity): CameraPiece[] {
+  const boxes = customPieces(e)
+  if (boxes) return boxes.map(({ min, max }) => ({
+    x: (min.x + max.x) / 2, z: (min.z + max.z) / 2, hx: (max.x - min.x) / 2, hz: (max.z - min.z) / 2, y0: min.y, y1: max.y
+  }))
   const key = `${e.assetId}|${JSON.stringify(e.params ?? {})}`
   const hit = cameraCache.get(key)
   if (hit) return hit

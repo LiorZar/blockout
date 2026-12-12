@@ -95,3 +95,12 @@ describe('acting: posture and head beats', () => {
     expect(acting.seed).toBe(3)
   })
 })
+
+it('#18 strips ambiguous look targets during migration', () => {
+  const s = stage([{ assetId: MALE, marks: breathing }])
+  const target = { entityId: 'p', point: 'junk' } as unknown as { point: V3 }
+  s.scene.blocking[0]!.tracks[0]!.acting = { seed: 1, looks: [{ from: 0, to: 2, lag: 0, target }] }
+  const a = parseProject(serializeProject(s.doc)).doc!.scenes[0]!.blocking[0]!.tracks[0]!.acting!
+  expect(a.looks).toEqual([])
+  expect(actingAt(a, 1, undefined)).toBeUndefined()
+})

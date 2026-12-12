@@ -952,6 +952,8 @@ async function execute(action: string, params: Params): Promise<unknown> {
       const shotId = str(params, 'shotId') ?? s.shotId
       const shot = scene.shots.find((x) => x.id === shotId) ?? scene.drafts?.find((x) => x.id === shotId)
       if (!shot) throw new Error(`check_motion: no shot "${String(shotId)}" in this scene.`)
+      const owner = scene.dramas?.find((d) => Object.values(d.shotIds).includes(shot.id))
+      if (owner) return dramaMetricsAsync(scene, { ...owner, shots: owner.shots.filter((s) => owner.shotIds[s.id] === shot.id) })
       const steps = checkMotionSteps(scene, shot, [], shot.fps)
       for (let n = 1; ; n++) {
         const r = steps.next()
@@ -1058,6 +1060,8 @@ async function execute(action: string, params: Params): Promise<unknown> {
       requireDoc()
       const presetId = str(params, 'presetId') ?? ''
       const subjectId = str(params, 'entityId')
+      if (!subjectId && s.scene()?.dramas?.some((d) => Object.values(d.shotIds).includes(s.shotId ?? '')))
+        throw new Error('For a drama camera move give the intended subject entityId from stage_drama.')
       if (subjectId && !s.scene()?.entities.some((e) => e.id === subjectId)) {
         throw new Error(`No entity "${subjectId}" in the current scene — call get_state for ids.`)
       }

@@ -20,8 +20,8 @@ const KEPT = 16
 export function dramaSolveKey(doc: DramaDoc, scene: Scene, fps: number, opts: DramaSolveOpts = {}): string {
   const solved: Partial<DramaDoc> = { ...doc }
   delete solved.shotIds
-  const set = scene.entities.map((e) => [e.id, e.assetId, e.label?.text ?? e.name, e.params ?? null, e.transform])
-  return JSON.stringify([solved, set, fps, { acting: opts.acting ?? true, living: opts.living ?? true }, mocapVersion(), mocapClipVersion()])
+  const set = scene.entities.map((e) => [e.id, e.assetId, e.label?.text ?? e.name, e.params ?? null, e.transform, e.excludeFromExport, e.heldBy])
+  return JSON.stringify([solved, set, fps, { supports: opts.supports, solids: opts.solids, acting: opts.acting ?? true, living: opts.living ?? true }, mocapVersion(), mocapClipVersion()])
 }
 
 /** A copy of the solution remembered under `key`, if there is one. */

@@ -8,6 +8,8 @@
 
 import * as THREE from 'three'
 import { ASPECT_RATIOS } from '@engine/camera'
+import { exportFrameCount } from '@engine/export-frames'
+import { shotWindow } from '@engine/drama/shot-window'
 import { generatePrompt } from '@engine/prompt'
 import { getProfile, BUILTIN_PROFILES, type GeneratorProfile } from '@engine/profiles'
 import { encoderMaxKbps } from '@engine/profile-limits'
@@ -136,7 +138,7 @@ async function renderPassToMp4(
   const { canvas, renderer } = getExportRenderer()
   canvas.width = width
   canvas.height = height
-  const totalFrames = Math.max(1, Math.round(shot.duration * shot.fps))
+  const totalFrames = exportFrameCount(shot)
   const jobId = `job-${Date.now()}-${pass}`
   // Subscribe before spawning so an immediate ENOENT/encoder failure cannot
   // race past the renderer and leave the export waiting forever.
@@ -178,6 +180,7 @@ async function renderPassToMp4(
 function buildMetadata(scene: Scene, shot: Shot, profile: GeneratorProfile): string {
   const evaluator = new ShotEvaluator(scene, shot)
   const take = scene.blocking.find((b) => b.id === shot.blockingTakeId)
+  const window = shotWindow(evaluator)
   const meta = {
     generator: { app: 'Blockout', schema: 1 },
     profile: { id: profile.id, name: profile.name },
@@ -203,12 +206,14 @@ function buildMetadata(scene: Scene, shot: Shot, profile: GeneratorProfile): str
         focalLength: m.focalLength,
         focusDistance: m.focusDistance ?? null
       })),
-    subjects: (take?.tracks ?? []).map((track) => {
+    subjects: (window?.tracks ?? take?.tracks ?? []).map((track) => {
       const entity = scene.entities.find((e) => e.id === track.entityId)
       return {
         name: entity?.label?.text || entity?.name || track.entityId,
         asset: entity?.assetId,
         labelColor: entity?.label?.color ?? null,
+        acting: track.acting,
+        holds: track.holds,
         marks: [...track.marks]
           .sort((a, b) => a.time - b.time)
           .map((m, i) => ({
@@ -297,7 +302,7 @@ export async function exportShot(opts: ExportOptions): Promise<ExportResult> {
   if (opts.passes.clean) passes.push('clean')
   if (opts.passes.depth) passes.push('depth')
   if (opts.passes.normal) passes.push('normal')
-  const totalFrames = Math.max(1, Math.round(shot.duration * shot.fps)) * passes.length
+  const totalFrames = exportFrameCount(shot) * passes.length
 
   s.setExportProgress({
     running: true,
@@ -332,7 +337,7 @@ export async function exportShot(opts: ExportOptions): Promise<ExportResult> {
         s.setExportProgress({ running: false, error: result.error })
         return { ok: false, error: result.error }
       }
-      done += Math.max(1, Math.round(shot.duration * shot.fps))
+      done += exportFrameCount(shot)
     }
 
     // --- Stills: every camera mark + first/last frame

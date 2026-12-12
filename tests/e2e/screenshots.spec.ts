@@ -24,6 +24,8 @@ test.beforeAll(async () => {
   page = await app.firstWindow()
   await page.setViewportSize({ width: 1600, height: 1000 })
   await page.waitForLoadState('domcontentloaded')
+  // Headless Electron can finish DOM setup before its first capturable surface.
+  await page.waitForFunction(() => performance.getEntriesByName('first-contentful-paint').length > 0)
 })
 
 test.afterAll(async () => {

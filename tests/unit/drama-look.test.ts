@@ -6,6 +6,7 @@ import { personDims, poseEffectors, poseFrames, toWorld } from '@engine/skeleton
 import { headingOf } from '@engine/path'
 import type { ActingTrack, ActorMark, EntityState, V3 } from '@engine/types'
 import { MALE, mark, registerFixtureBots, stage } from './drama-fixture'
+import { actingAt } from '@engine/drama/acting'
 
 beforeAll(() => registerFixtureBots())
 afterAll(() => {
@@ -152,4 +153,17 @@ describe('look layer: a seated twist turns no faster than a look', () => {
     }
     expect(worst).toBeLessThanOrEqual(8 * DEG)
   })
+})
+
+it('#03 keeps a glance on one side as the target crosses the centre', () => {
+  const self: EntityState = { entityId: 'b', gait: 'stand', distanceTravelled: 0, speed: 0, heading: 0, position: { x: 0, y: 0, z: 0 }, clip: { id: 'breathe', t: 0.4 } }
+  const yaw = (f: number) => {
+    const target = { point: { x: (f - 112) / 90, y: 1.6, z: -1 } }
+    const a = actingAt({ seed: 23, looks: [{ from: 0, to: 12, lag: 0, target }] }, f / 24, { self, dims: dims(), base: new Map() })
+    return a ? (a.spine.y + a.neck.y + a.head.y) / DEG : 0
+  }
+  const all = Array.from({ length: 289 }, (_, f) => yaw(f))
+  expect(Math.abs(all[114]! - all[113]!)).toBeLessThanOrEqual(8)
+  expect(Math.max(...all.slice(1).map((v, i) => Math.abs(v - all[i]!)))).toBeLessThanOrEqual(8)
+  expect(all.map((_, f) => yaw(288 - f))).toEqual(all.reverse())
 })

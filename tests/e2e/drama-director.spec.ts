@@ -66,7 +66,9 @@ test('stages the test scene from its drama script', async () => {
   const script = JSON.parse(readFileSync(FIXTURE, 'utf-8')) as { shots: { id: string }[] }
   for (const s of script.shots) await expect(page.locator('.rail-shot .rail-label', { hasText: new RegExp(`^${s.id}$`) })).toHaveCount(1)
   const metrics = report.locator('.drama-metric')
-  await expect(metrics).toHaveCount(script.shots.length * 7)
+  for (const id of ['look', 'jumps', 'stillness', 'footSlide', 'reach', 'walk', 'glide'])
+    await expect(metrics.filter({ hasText: new RegExp('^' + id + ' ') })).toHaveCount(script.shots.length)
+  await expect(report.locator('.drama-metric.unavailable')).toHaveCount(0)
   if (LIBRARY) await expect(report.locator('.drama-metric.fail')).toHaveCount(0)
 })
 

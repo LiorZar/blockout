@@ -10,6 +10,7 @@ import { createProject } from '@engine/schema'
 import type { DramaScript, ProjectDoc } from '@engine/types'
 import { registerFixtureBots } from './drama-fixture'
 import { DOC, kitchen, registerDramaClips } from './drama-kitchen'
+import { ShotEvaluator } from '@engine/evaluate'
 
 beforeAll(() => {
   registerFixtureBots()
@@ -126,8 +127,93 @@ describe('drama in the store: the motion check off the main thread\'s way', () =
     const whole = doc.shots.map((ds) => {
       const shot = sc.shots.find((x) => x.id === doc.shotIds[ds.id])!
       const id = (who: string): string => dramaEntityId(doc, who)
-      return checkMotion(sc, shot, doc.lines.map((l) => ({ who: id(l.who), ...(l.to ? { to: id(l.to) } : {}), start: l.start - ds.start, end: l.end - ds.start })), 24)
+      return checkMotion(sc, shot, doc.lines.map((l) => ({ ...l, who: id(l.who), ...(l.to ? { to: id(l.to) } : {}), start: l.start - ds.start, end: l.end - ds.start })), 24)
     })
     expect(JSON.stringify(metrics)).toBe(JSON.stringify(whole))
+  })
+})
+
+describe('drama boundaries', () => {
+  beforeEach(() => { load() })
+  const st = useStore.getState
+  const run = () => st().stageDrama({ script: SCRIPT, check: false })
+
+  it('#11 leaves unrelated S1 untouched and scopes generated actors to owned takes', () => {
+    const shot = scene().shots[0]!
+    Object.assign(shot, { name: 'S1', fps: 30, duration: 5 })
+    const before = structuredClone(shot)
+    const a = run()
+    const b = run()
+    expect(scene().shots[0]).toEqual(before)
+    expect(a.shots[0]!.id).not.toBe(b.shots[0]!.id)
+    const visible = (id: string) => new ShotEvaluator(scene(), scene().shots.find((s) => s.id === id)!).evaluateEntities(0)
+      .filter((x) => scene().entities.find((e) => e.id === x.entityId)?.assetId.startsWith('person.'))
+    expect(visible(shot.id)).toHaveLength(0)
+    expect(visible(a.shots[0]!.id)).toHaveLength(3)
+    expect(() => st().stageDrama({ script: { ...SCRIPT, shots: [SCRIPT.shots[0]!, SCRIPT.shots[0]!] } })).toThrow(/shots/)
+    st().deleteDrama(a.dramaId)
+    expect(visible(a.shots[0]!.id)).toHaveLength(3)
+  })
+
+  it('#12 reconciles owned bodies and set without altering borrowed entities', () => {
+    const set = [{ label: 'chair extra', assetId: 'furniture.chair', x: 7, z: 3 }]
+    const r = st().stageDrama({ script: { ...SCRIPT, set }, check: false })
+    const cast = SCRIPT.cast.map((c) => c.who === 'Son' ? { ...c, assetId: 'person.mocapFemale', build: 1.3, height: 0.9 } : c)
+    const updated = st().updateDrama(r.dramaId, { ...SCRIPT, cast, set: [{ ...set[0]!, x: 8 }] }, false)
+    const son = scene().entities.find((e) => e.name === 'Son')!
+    expect(son).toMatchObject({ assetId: 'person.mocapFemale', params: { build: 1.3, height: 0.9 } })
+    expect(updated.entityIds.Son).toBe(son.id)
+    expect(scene().entities.find((e) => e.name === 'chair extra')!.transform.position.x).toBe(8)
+    const snapshot = structuredClone(scene())
+    expect(() => st().updateDrama(r.dramaId, { ...SCRIPT, set: [{ ...set[0]!, label: 'father chair' }] }, false)).toThrow(/borrow|conflict/i)
+    expect(scene()).toEqual(snapshot)
+  })
+
+  it('#20 different stage IDs reproduce the same initial phases', () => {
+    const phases = () => {
+      const id = run().shots[0]!.id
+      const take = scene().shots.find((s) => s.id === id)!.blockingTakeId
+      return scene().blocking.find((b) => b.id === take)!.tracks.map((tr) => tr.marks[0]?.clip?.at)
+    }
+    expect(phases()).toEqual(phases())
+  })
+
+  it('#21 two rapid updates have independent undo and redo', () => {
+    const a = run()
+    const n = st().undoStack.length
+    for (const name of ['one', 'two']) st().updateDrama(a.dramaId, { ...SCRIPT, name }, false)
+    expect(st().undoStack.length).toBe(n + 2)
+    st().undo()
+    expect(scene().dramas![0]!.name).toBe('one')
+    st().redo()
+    expect(scene().dramas![0]!.name).toBe('two')
+  })
+
+  it('#26 rejects empty output and reports deleted shots', async () => {
+    expect(() => st().stageDrama({ script: { ...SCRIPT, cast: [], shots: [], beats: '', lines: [] } })).toThrow(/shots|cast/)
+    const a = run()
+    st().mutate('delete shot', (doc) => { doc.scenes[0]!.shots = doc.scenes[0]!.shots.filter((s) => s.id !== a.shots[0]!.id) })
+    const metrics = await dramaMetricsAsync(scene(), scene().dramas![0]!, 500)
+    expect(metrics[0]).toMatchObject({ shotId: a.shots[0]!.id, pass: false, status: 'unavailable' })
+  })
+})
+
+describe('an edited camera take', () => {
+  beforeEach(() => { load() })
+  it('#11 copies only the named camera and never rewrites a shared actor in another take', () => {
+    const api = useStore.getState()
+    const source = scene().shots[0]!
+    const script = { ...SCRIPT, shots: SCRIPT.shots.map((s) => ({ ...s, cameraFromShotId: source.id })) }
+    const r = api.stageDrama({ script, check: false })
+    const a = scene().shots.find((s) => s.id === r.shots[0]!.id)!
+    expect(a.camera).toEqual(source.camera)
+    api.mutate('share', (doc) => { doc.scenes[0]!.shots[0]!.blockingTakeId = a.blockingTakeId })
+    const before = structuredClone(scene())
+    const cast = script.cast.map((c) => ({ ...c, build: 1.27 }))
+    expect(() => api.updateDrama(r.dramaId, { ...script, cast }, false)).toThrow(/shared/i)
+    expect(scene()).toEqual(before)
+    api.updateDrama(r.dramaId, { ...script, beats: 'Son nod at 2' }, false)
+    expect(scene().shots[0]!.blockingTakeId).toBe(a.blockingTakeId)
+    expect(scene().shots.find((s) => s.id === a.id)!.blockingTakeId).not.toBe(a.blockingTakeId)
   })
 })

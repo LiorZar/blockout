@@ -26,20 +26,17 @@
 import * as THREE from 'three'
 import { clone } from 'three/examples/jsm/utils/SkeletonUtils.js'
 import { bodyShape } from '@engine/floor'
-import { blendPoses, chain, clipSample, groundPose, mocapClip, mocapClipPose, poseLocals, poseLowY, sampleLocals, withExtras } from '@engine/mocap/clip'
+import { chain, clipSample, mocapClip, poseLocals, sampleLocals, withExtras } from '@engine/mocap/clip'
 import { boneWorld, mocapPose, poseFramesOf, type MocapPose, type RigLocals } from '@engine/mocap/fk'
-import { clipWarp, gaitClipId, gaitPose as gaitClipPose } from '@engine/mocap/gait-clips'
-import { plantCorrection, plantMoves, plantPose, plantSample, type PlantSample } from '@engine/mocap/plant-lock'
 import { qconj, qeuler, qmul, qrot, qslerp, vadd, type Quat } from '@engine/mocap/quat'
 import { BONE_INDEX, FRAME_BONE, MOCAP_BONES, mixamoName, type MocapBone } from '@engine/mocap/rig'
 import { BUILD_AXIS, inflatePoint } from '@engine/mocap/build'
-import { swingGaitPose } from '@engine/mocap/swing-legs'
 import { personDims, type Bone } from '@engine/skeleton'
-import type { ClipState, GaitId } from '@engine/types'
+import type { ClipState } from '@engine/types'
 import type { AnimInput, BuiltAsset, PersonJoints } from '../viewport/builders'
 import { primaryBones } from './extract'
 import { mocapTemplate } from './library'
-import { movesBody } from './scene'
+import { poseResolver } from '@engine/mocap/final-pose'
 
 /** The studio mannequins' plastic: light body, dark joints. */
 const BODY = 0xc9c9ce
@@ -51,9 +48,6 @@ const RIG_FRAMES: Bone[] = ['pelvis', 'torso', 'head', 'shoulderL', 'shoulderR',
 const RELAXED_CLIP = 'idle'
 const FIST_CLIP = 'boxIdle'
 
-const STILL_GAITS = new Set<GaitId>(['stand', 'gesture'])
-/** held-weapons: gaits whose weapon arm the renderer steadies (hold.ts steadyArm). */
-const TRAVEL_GAITS = new Set<GaitId>(['walk', 'jog', 'run'])
 
 const q = (o: THREE.Object3D): Quat => [o.quaternion.x, o.quaternion.y, o.quaternion.z, o.quaternion.w]
 
@@ -355,14 +349,6 @@ export interface BotHold {
   loop?: ClipState
 }
 
-/** A pose, and whether it came off the hidden rig (the phase-1 path, the root's transform kept). */
-interface Posed {
-  pose: MocapPose
-  rig?: boolean
-  /** held-weapons: the loop clip and time of a still or crouched gait (BotHold.loop). */
-  loop?: ClipState
-}
-
 /** A bot's visual, or null while its library template isn't loaded. */
 export function buildMocapPerson(
   assetId: string,
@@ -545,66 +531,16 @@ export function buildMocapPerson(
     const rp = { x: root.position.x, y: root.position.y, z: root.position.z }
     return { P: p.P.map((v) => vadd(qrot(rq, v), rp)), G: p.G.map((g) => qmul(rq, g)) }
   }
-  const mix = (a: Posed, b: Posed, w: number): Posed => {
-    const target = poseLowY(m, a.pose) + (poseLowY(m, b.pose) - poseLowY(m, a.pose)) * w
-    return { pose: groundPose(m, blendPoses(m, a.pose, b.pose, w), target) }
-  }
-  /** A gait's pose: its clip loop, or the hidden rig (a stand under joint offsets, or no clip in the library). */
-  const gaitPose = (input: AnimInput): Posed => {
-    const ov = input.overrides
-    const id = movesBody(ov) && STILL_GAITS.has(input.gait) ? undefined : gaitClipId(assetId, input.gait, input.speed, input.seated)
-    const clip = id ? mocapClip(id) : undefined
-    if (id && clip) {
-      // Fork (chase-feet): a travelling loop's planted feet stay put under a beat's leg channels.
-      if (TRAVEL_GAITS.has(input.gait)) return { pose: swingGaitPose(m, clip, clipWarp(m, clip, assetId), input.distance / ((input.scale ?? 1) * m.k), input.time, ov, (input.lift ?? 0) / (input.scale ?? 1)).pose }
-      // Fork (shot-clear): a sit over a seat prop rests on its top.
-      const g = gaitClipPose(m, clip, clipWarp(m, clip, assetId), input.distance / ((input.scale ?? 1) * m.k), input.time, ov, input.seated ? input.seat : undefined)
-      return { pose: g.pose, ...(TRAVEL_GAITS.has(input.gait) ? {} : { loop: { id, t: g.t } }) }
-    }
+  const finalPose = poseResolver(assetId, m, (input) => {
     animatePerson(j, input)
-    return { pose: rigPose(), rig: true }
-  }
-  /** What the bot shows for an input (see the module header). */
-  const resolve = (input: AnimInput): Posed => {
-    const c = input.clip && mocapClip(input.clip.id) ? input.clip : undefined
-    const w = c ? Math.min(1, Math.max(0, c.w ?? 1)) : 0
-    if (c && (w >= 1 || c.from)) return { pose: mocapClipPose(m, c, input.overrides)! }
-    let g = gaitPose(input)
-    if (input.from && input.from.w < 1) {
-      const a = gaitPose(input.from.input)
-      g = mix(a, g, Math.max(0, input.from.w))
-    }
-    if (c) g = mix(g, { pose: mocapClipPose(m, { ...c, w: 1 }, input.overrides)! }, w)
-    return g
-  }
-  // Fork (chase-feet): each plant-lock sample's feet, per document (`AnimInput.plant.memo`).
-  const plantFeet = new WeakMap<object, Map<number, PlantSample | null>>()
-  /** Fork (chase-feet): the pose with its planted feet held through a crossfade (`mocap/plant-lock.ts`, `scene.ts`). */
-  const planted = (r: Posed, input: AnimInput): Posed => {
-    const p = input.plant
-    if (!p) return r
-    let feet = plantFeet.get(p.memo)
-    if (!feet) plantFeet.set(p.memo, (feet = new Map()))
-    const samples: PlantSample[] = []
-    for (let k = p.k0; k <= p.k1; k++) {
-      let s = feet.get(k)
-      if (s === undefined) {
-        const g = p.sample(k)
-        s = g ? { ...plantSample(m, resolve(g.input).pose, g.at, k / p.rate), mixed: g.mixed, still: g.still } : null
-        feet.set(k, s)
-      }
-      if (s) samples.push(s)
-    }
-    samples.push({ ...plantSample(m, r.pose, p.at, input.time), mixed: p.mixed, still: p.still })
-    const shift = plantCorrection(samples, m.k)
-    return plantMoves(shift) ? { pose: plantPose(m, r.pose, shift, p.at.heading) } : r
-  }
+    return rigPose()
+  })
 
   let last: { pose: MocapPose; rig: boolean } = { pose: mocapPose(m, rigLocals()), rig: true }
   // held-weapons: the pose as shown, its arms steadied (mocapSteady) on top, for the hold rule (hold.ts).
   let steadied: MocapPose | null = null
   const animate = (input: AnimInput): void => {
-    const r = planted(resolve(input), input)
+    const r = finalPose(input)
     steadied = null
     if (r.rig) {
       // Phase 1: the hidden rig as posed (its root carries the gait's grounding).

@@ -91,3 +91,11 @@ describe('glide warnings: cost', () => {
     expect(spy2).not.toHaveBeenCalled()
   })
 })
+
+it('#24 reports coherent idle drift below the per-frame jitter speed', () => {
+  const s = stage([{ assetId: MALE, marks: [mark(0, { x: 0, y: 0, z: 0 }, { clip: { id: 'idle', at: 0 } }),
+    mark(4, { x: 0.24, y: 0, z: 0 }, { clip: { id: 'idle', at: 4 } })] }], 4)
+  const warnings = s.ev().glides()
+  expect(warnings).toHaveLength(1)
+  expect(warnings[0]!.metres).toBeGreaterThan(0.22)
+})

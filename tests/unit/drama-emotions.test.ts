@@ -8,7 +8,7 @@ const IDS: EmotionId[] = ['neutral', 'calm', 'tender', 'happy', 'excited', 'wear
 
 describe('emotions', () => {
   it('scene tags map', () => {
-    expect(tagEmotion('quietly, weary')).toBe('calm')
+    expect(tagEmotion('quietly, weary')).toBe('weary')
     expect(tagEmotion('defiant')).toBe('defiant')
     expect(tagEmotion('calm, knowing')).toBe('calm')
     expect(tagEmotion('inhales')).toBe('breath')
@@ -67,4 +67,13 @@ describe('emotions', () => {
     expect(EMOTIONS.sad.idle.stand.at(-1)).toBe('idle')
     expect(EMOTIONS.sad.idle.sit.at(-1)).toBe('sitChair')
   })
+})
+
+it('#22 separates quiet delivery from emotion and ignores inherited tags', () => {
+  expect(tagEmotion('constructor')).toBeNull()
+  expect(tagEmotion('quietly, weary')).toBe('weary')
+  const shape = lineShape('[quietly, weary] Again? [neutral] Yes. [unknown]', 0, 3)
+  expect(shape.emotions.map((v) => v.emotion)).toEqual(['weary', 'neutral'])
+  expect(shape.quiet).toBe(true)
+  expect(shape.unknown).toContain('unknown')
 })

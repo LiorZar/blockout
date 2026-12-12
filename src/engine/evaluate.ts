@@ -24,6 +24,9 @@ import { evaluateShotTrack, shotTrackSegment } from './shot-track'
 import { applyHolds } from './weapons'
 import { trackAim } from './track-aim'
 import { glideWarnings, type GlideWarning } from './drama/glide'
+import { finalSampler, type FinalPose } from './mocap/final-pose'
+import { animationInput, botInput } from './mocap/inputs'
+import { seatSpots, seatUnder, seatTopOver } from './mocap/library-clips'
 import { applyActing } from './drama/apply'
 import { applyDramaHolds } from './drama/holds'
 import type {
@@ -216,6 +219,12 @@ export interface SpeedWarning {
   message?: string
 }
 
+// Compile once for solve-time moving targets and full-run pace checks.
+export function actorTrajectory(marks: ActorMark[]) {
+  const legs = buildLegs(marks)
+  return (t: number) => evaluateTrack(marks, legs, t)
+}
+
 export class ShotEvaluator {
   readonly scene: Scene
   readonly shot: Shot
@@ -260,7 +269,7 @@ export class ShotEvaluator {
         }
       }
     }
-    this.staticEntities = scene.entities.filter((e) => !tracked.has(e.id))
+    this.staticEntities = scene.entities.filter((e) => !tracked.has(e.id) && (!e.dramaOwner || take?.dramaEntities?.includes(e.id)))
   }
 
   /** First mark time per tracked entity (marriage applies before this). */
@@ -338,25 +347,71 @@ export class ShotEvaluator {
 
   evaluate(t: number): ShotState {
     const time = Math.min(Math.max(0, t), this.shot.duration)
-    const entities = this.trackStates(time)
-    // Fork: held weapons ride their holder's hand (src/engine/weapons.ts); a bot's arm eases off its own body
-    // looking at its marks a moment either side (`holderAt`).
-    applyHolds(this.scene.entities, entities, { time, states: this.holderAt })
-    // Fork (natural-motion): the acting tracks on the base poses (drama/apply.ts).
-    applyActing(this.scene, this.take, entities, time)
-    applyDramaHolds(this.scene.entities, entities, time, this.take)
-
+    const entities = this.evaluateEntities(time)
     return { time, camera: this.evaluateCamera(time, entities), entities }
   }
 
-  /** Fork (main-thread): evaluate(t)'s entity states without the camera's (camera-clear.ts samples the cast every frame). */
-  evaluateEntities(t: number): EntityState[] {
-    const time = Math.min(Math.max(0, t), this.shot.duration)
+  private acted(time: number): EntityState[] {
     const entities = this.trackStates(time)
     applyHolds(this.scene.entities, entities, { time, states: this.holderAt })
     applyActing(this.scene, this.take, entities, time)
-    applyDramaHolds(this.scene.entities, entities, time, this.take)
     return entities
+  }
+
+  evaluateEntities(t: number): EntityState[] {
+    const time = Math.min(Math.max(0, t), this.shot.duration)
+    const states = this.acted(time)
+    applyDramaHolds(this.scene.entities, states, time, this.take, (id) => this.finalPoseAt(id, time, states))
+    return states
+  }
+
+  get performanceStart(): number {
+    const start = this.take?.performanceStart
+    return typeof start === 'number' && Number.isFinite(start) ? Math.max(0, start) : 0
+  }
+
+  // Only pose history may cross shot zero. The public shot and camera remain clamped.
+  poseStatesAt(absolute: number): EntityState[] {
+    return this.acted(Math.min(this.shot.duration, Math.max(0, absolute) - this.performanceStart))
+  }
+
+  private samplers = new Map<string, ReturnType<typeof finalSampler>>()
+
+  finalPoseAt(id: string, t: number, states?: EntityState[]): FinalPose | undefined {
+    const time = Math.min(Math.max(0, t), this.shot.duration)
+    const entity = this.scene.entities.find((e) => e.id === id)
+    if (!entity?.assetId.startsWith('person.')) return undefined
+    const current = states ?? this.acted(time)
+    const st = current.find((e) => e.entityId === id)
+    if (!st) return undefined
+    const tracked = this.entityLegs.has(id)
+    const absolute = time + this.performanceStart
+    const at = (u: number) => Math.min(this.shot.duration + this.performanceStart, Math.max(0, u))
+    const samples = new Map([[absolute, current]])
+    const statesAt = (u: number) => {
+      const key = at(u)
+      let row = samples.get(key)
+      if (!row) samples.set(key, (row = this.poseStatesAt(key)))
+      return row
+    }
+    const stateAt = (u: number) => statesAt(u).find((e) => e.entityId === id) ?? null
+    const inputAt = (u: number) => {
+      const state = stateAt(u)
+      if (!state) return null
+      const input = animationInput(entity, state, at(u), tracked)
+      if (input.gait === 'sit') {
+        const spot = seatUnder(seatSpots(this.scene.entities, (key) => statesAt(u).find((e) => e.entityId === key)?.position), state.position)
+        input.seated = !!spot
+        if (spot) input.seat = seatTopOver(spot, state.position.y, entity.transform.scale)
+      }
+      return input
+    }
+    const input = inputAt(absolute)!
+    if (entity.assetId.startsWith('person.mocap'))
+      botInput(entity, st, input, { inputAt, stateAt, memo: this, fights: this.scene.fights, held: new Set() })
+    let sample = this.samplers.get(id)
+    if (!sample) this.samplers.set(id, (sample = finalSampler(entity)))
+    return sample(st, input)
   }
 
   /**
@@ -735,7 +790,7 @@ export class ShotEvaluator {
     if (!this.glideMemo) {
       // Only a bot on clip marks can glide; its base states (no acting, no holds) are all the check reads.
       const clips = [...this.entityLegs.values()].some((t) => t.marks.some((m) => m.clip))
-      this.glideMemo = clips ? glideWarnings(this, this.scene, 1 / 24, (t) => this.trackStates(Math.min(Math.max(0, t), this.shot.duration))) : []
+      this.glideMemo = clips ? glideWarnings(this, this.scene, 1 / this.shot.fps, (t) => this.trackStates(Math.min(Math.max(0, t), this.shot.duration))) : []
     }
     return this.glideMemo
   }

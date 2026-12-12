@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { DRAMA_VERBS, parseBeats, validateScript } from '@engine/drama/script'
 import { createProject, parseProject, serializeProject } from '@engine/schema'
 import type { DramaDoc, DramaScript } from '@engine/types'
+import { dramaEntityId } from '@engine/drama/solve'
 
 const SCRIPT: DramaScript = {
   name: 'Test',
@@ -104,4 +105,14 @@ describe('drama script: review fixes', () => {
     expect(r.errors.join('\n')).toMatch(/lines\[0\]\.emotion\[0\].*grumpy/)
     expect(validateScript({ ...SCRIPT, lines: [{ ...SCRIPT.lines[0]!, emotion: [{ t: 2, emotion: 'sad' }] }] }).errors).toEqual([])
   })
+})
+
+it('#13 preserves distinct Unicode aliases and resolves quoted multiword roles', () => {
+  const cast = ['阿华', '安娜', 'King Roland'].map((who) => ({ ...SCRIPT.cast[0]!, who }))
+  const script = { ...SCRIPT, cast, lines: [] }
+  const doc = { ...script, id: 'dr' }
+  expect(dramaEntityId(doc, '阿华')).not.toBe(dramaEntityId(doc, '安娜'))
+  expect(parseBeats('"King Roland" nod\n阿华 face "King Roland"', script, []).errors).toEqual([])
+  expect(validateScript({ ...script, cast: cast.map((c) => ({ ...c, entityId: 'p' })) }).errors.length).toBeGreaterThan(0)
+  expect(validateScript({ ...script, cast: [...cast, { ...cast[2]!, who: 'king roland' }] }).errors.length).toBeGreaterThan(0)
 })

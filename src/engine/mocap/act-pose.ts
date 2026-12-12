@@ -11,9 +11,9 @@
 
 import type { ActMask, ActState, V3 } from '../types'
 import { clipPose, clipSample, mocapClip, sampleLocals } from './clip'
-import type { MocapDims, MocapPose } from './fk'
+import { poseFramesOf, type MocapDims, type MocapPose } from './fk'
 import { reachArm } from './reach'
-import { qconj, qeuler, qmul, qrot, qslerp, vadd, vscale, type Quat } from './quat'
+import { qconj, qeuler, qmul, qrot, qslerp, qswing, vadd, vscale, type Quat } from './quat'
 import { BONE_INDEX, MOCAP_BONES, type MocapBone, type MocapRig } from './rig'
 
 const I = BONE_INDEX
@@ -57,12 +57,14 @@ function gestureLocals(m: MocapDims, pose: MocapPose, local: Quat[], g: NonNulla
   const s = clipSample(clip, g.t, g.mirror)
   const gl = localsOf(m, clipPose(m, s))
   const w = Math.min(1, g.w)
-  for (const b of MASK_BONES[g.mask]) local[b] = qslerp(local[b]!, gl[b]!, w)
+  const skip = (name: string) => g.hand && name.startsWith(g.hand === 'L' ? 'Right' : 'Left')
+  for (const b of MASK_BONES[g.mask]) if (!skip(MOCAP_BONES[b]!)) local[b] = qslerp(local[b]!, gl[b]!, w)
   if (g.mask === 'head' || !pose.XG || s.X.size === 0) return undefined
   const fingers = sampleLocals(m, s)
   const out = new Map<number, Quat>()
   for (const e of armExtras(m.rig)) {
     const x = m.rig.extra[e]!
+    if (skip(x.name)) continue
     const p = x.parent
     const base = qmul(qconj(p < N ? pose.G[p]! : pose.XG[p - N]!), pose.XG[e]!)
     const to = fingers.get(x.name)
@@ -106,7 +108,12 @@ export function localsOf(m: MocapDims, pose: MocapPose): Quat[] {
 /** A bot's pose with the acting on it: the gesture's masked bones first, then the posture, beats and look. */
 export function actPose(m: MocapDims, pose: MocapPose, act: ActState): MocapPose {
   const local = localsOf(m, pose)
-  const xlocal = act.gesture ? gestureLocals(m, pose, local, act.gesture) : undefined
+  let xlocal: Map<number, Quat> | undefined
+  for (const g of act.layers ?? (act.gesture ? [act.gesture] : [])) {
+    const fingers = gestureLocals(m, pose, local, g)
+    if (fingers) xlocal = new Map([...(xlocal ?? []), ...fingers])
+  }
+  if (act.lean) local[I.Spine] = qmul(local[I.Spine]!, qeuler(-act.lean, 0, 0))
   const spine = actRot(act.spine, 0.5)
   local[I.Spine1] = qmul(local[I.Spine1]!, spine)
   local[I.Spine2] = qmul(local[I.Spine2]!, spine)
@@ -116,6 +123,18 @@ export function actPose(m: MocapDims, pose: MocapPose, act: ActState): MocapPose
   local[I.LeftShoulder] = qmul(local[I.LeftShoulder]!, qeuler(0, 0, -act.shoulders.L))
   local[I.RightShoulder] = qmul(local[I.RightShoulder]!, qeuler(0, 0, act.shoulders.R))
   let out = rechain(m, pose, local, xlocal)
+  // The tilted local axes of a turned neck can turn elevation into roll.
+  // Align the head's forward vector in body space after the distributed turn.
+  if (act.gaze) {
+    const { yaw, pitch, weight } = act.gaze
+    const r = poseFramesOf(m, out).head.r
+    const dir = { x: -Math.sin(yaw) * Math.cos(pitch), y: -Math.sin(pitch), z: -Math.cos(yaw) * Math.cos(pitch) }
+    const delta = qswing({ x: -r[2]!, y: -r[5]!, z: -r[8]! }, dir)
+    const parent = out.G[I.Neck]!
+    const turn = qslerp([0, 0, 0, 1], delta, weight * 0.9)
+    local[I.Head] = qmul(qconj(parent), qmul(turn, out.G[I.Head]!))
+    out = rechain(m, pose, local, xlocal)
+  }
   // A reaching hand last: on the acted body.
   for (const side of ['L', 'R'] as const) {
     const r = act.reach?.[side]

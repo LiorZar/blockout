@@ -20,8 +20,8 @@ Inputs, read-only: the screenplay, the storyboard and the voices. Never write to
 4. **Stage it**: MCP `stage_drama { script }`. Read the report: `did`, `warnings`, and `metrics` per shot.
 5. **Lay the cameras** per storyboard shot (`select_shot`, then):
    - `frame_shot` from the shot's size, angle and subjects ("MS on Father, low angle, 50mm");
-   - `apply_camera_move` from its `movement` when it isn't `static` (the 42 shared move ids, `list_camera_moves`).
-6. **Check**: MCP `check_motion { dramaId }`. Fix and re-stage (`update_drama`) until every metric passes, or only warnings you can explain are left. Typical fixes: move a line later so a walk ends first; stand someone where the listener can see them; give a seated listener a speaker in front.
+   - For nonstatic shots use `apply_camera_move` with the intended `entityId` from the Stage role map. A path preset replaces camera marks. Inspect the resulting camera at the first frame, key actions and last exported frame. Check face direction, hands and story props for cropping and obstructions even if the head is in frame. Reframe and check again after every move.
+6. **Check**: MCP `check_motion { dramaId }`. Fix and re-stage (`update_drama`) until every metric passes, or only warnings you can explain are left. Typical fixes: adjust the walk to end before the recorded voice; stand someone where the listener can see them; give a seated listener a speaker in front.
 7. **Export on the Colab VM** (CLAUDE.md's Colab workflow): build there, render the shots, bring the clips back and show them on the canvas.
 
 ## Rules

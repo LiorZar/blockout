@@ -1,22 +1,12 @@
 // Fork addition (2026): the evaluator's acting hook: acting tracks onto entity states (natural-motion); see MODIFICATIONS.md.
-/**
- * `applyActing` runs after the evaluator has every entity's base state at t:
- * each performer with an acting track gets its `ActState` (`acting.ts`). A
- * mocap bot playing a clip carries it on the clip (`ClipState.act`, posed by
- * `mocap/act-pose.ts` wherever the clip is posed: FK, floor, renderer); a bot
- * on a travelling gait, or any other person, gets it as joint channels
- * (`actJoints`), as does a bot whose travel leg blends a clip in or out. A
- * bot standing on its gait loop without a clip takes none
- * (its joints would turn it into the keyframe rig).
- *
- * PURE: no DOM / three.js / Electron.
- */
+// Freeze posture and gaze before solving reaches. Loaded bots keep acting
+// over gait blends, procedural bodies use joint channels and analytic IK.
 
 import { GAITS } from '../gaits'
-import { personDims, type PersonDims } from '../skeleton'
+import { personDims, poseEffectors, toWorld, type PersonDims } from '../skeleton'
 import { solveArmIK } from '../weapons'
-import type { ActState, BlockingTake, EntityState, Scene } from '../types'
-import { actingAt } from './acting'
+import type { ActState, BlockingTake, EntityState, Scene, V3 } from '../types'
+import { actingAt, reachesInto, zeroAct } from './acting'
 
 /** An acting state as joint channels (procedural bodies, a bot on a walk). */
 export function actJoints(act: ActState): Record<string, number> {
@@ -24,7 +14,7 @@ export function actJoints(act: ActState): Record<string, number> {
   const put = (k: string, v: number): void => {
     if (v !== 0) out[k] = v
   }
-  put('torsoX', act.spine.x)
+  put('torsoX', act.spine.x + (act.lean ?? 0))
   put('torsoY', act.spine.y)
   put('torsoZ', act.spine.z)
   put('headX', act.neck.x + act.head.x)
@@ -58,7 +48,6 @@ function reachJoints(dims: PersonDims, joints: Record<string, number>, act: ActS
 export function applyActing(scene: Scene, take: BlockingTake | undefined, states: EntityState[], t: number): void {
   const tracks = take?.tracks.filter((tr) => tr.acting) ?? []
   if (tracks.length === 0) return
-  const dimsOf = new Map<string, PersonDims>()
   const base = new Map<string, { state: EntityState; dims: PersonDims; scale?: number }>()
   const props = new Map<string, { state: EntityState; scale?: number }>()
   for (const st of states) {
@@ -69,20 +58,61 @@ export function applyActing(scene: Scene, take: BlockingTake | undefined, states
       continue
     }
     const dims = personDims(e.assetId, e.params)
-    dimsOf.set(e.id, dims)
     base.set(e.id, { state: { ...st }, dims, scale: e.transform.scale })
+  }
+  // A look at a held prop uses a preliminary wrist, independent of this frame's look.
+  for (const tr of take!.tracks) {
+    const h = tr.holds?.find((x) => t >= x.from && t < x.to)
+    const prop = props.get(tr.entityId)
+    const holder = h && base.get(h.by)
+    if (!h || !prop || !holder) continue
+    const { state, dims, scale } = holder
+    const chest = poseEffectors(dims, state.joints, state.clip).chest
+    prop.state.position = toWorld({ x: (h.hand === 'L' ? -1 : 1) * dims.shoulderX, y: chest.y - 0.13, z: chest.z - 0.33 }, state.position, state.heading, scale ?? 1)
+  }
+  // First freeze the acted bodies. Neither the pose of a recipient nor the
+  // gaze target may depend on which performer's arm happens to solve first.
+  const targets = new Map(base)
+  const acts = new Map<string, ActState>()
+  for (const tr of tracks) {
+    const self = base.get(tr.entityId)
+    if (!self) continue
+    const { state, dims, scale } = self
+    const act = actingAt({ ...tr.acting!, reaches: undefined }, t, { self: state, dims, base, scale, props })
+    if (!act) continue
+    acts.set(tr.entityId, act)
+    const posed = { ...state }
+    apply(posed, dims, { ...act })
+    targets.set(tr.entityId, { ...self, state: posed })
   }
   for (const tr of tracks) {
     const st = states.find((s) => s.entityId === tr.entityId)
-    const dims = dimsOf.get(tr.entityId)
-    if (!st || !dims) continue
-    const self = base.get(tr.entityId)!
-    const act = actingAt(tr.acting!, t, { self: self.state, dims, base, scale: self.scale, props })
-    if (!act) continue
-    // A travel leg blending a clip in or out shows the gait's loop under it: the acting goes in as joints, which both
-    // sides of that mix take (the renderer's gait loop and the clip's overlay), so it doesn't pop as the blend ends.
-    const blending = !!st.clip && (st.clip.w ?? 1) < 1 && !st.clip.from && GAITS[st.gait].travels
-    if (dims.mocap && st.clip && !blending) st.clip = { ...st.clip, act }
-    else if (!dims.mocap || GAITS[st.gait].travels) st.joints = reachJoints(dims, addJoints(st.joints, actJoints(act)), act)
+    const self = base.get(tr.entityId)
+    if (!st || !self) continue
+    if (take?.performanceStart !== undefined) st.dramaMotion = true
+    const { state, dims, scale } = self
+    const act = acts.get(tr.entityId) ?? zeroAct()
+    const reaches = reachesInto(tr.acting!, t, { self: state, dims, base: targets, scale, props }, act)
+    let loaded = false
+    for (const prop of take!.tracks) for (const h of prop.holds ?? []) {
+      if (h.by !== tr.entityId || t < h.from || t >= h.to || !h.source) continue
+      loaded = true
+      const hand = h.hand
+      const r = act.reach?.[hand]
+      const w = r?.w ?? 0
+      const chest = poseEffectors(dims, state.joints, state.clip).chest
+      const rest = { x: (hand === 'L' ? -1 : 1) * dims.shoulderX, y: chest.y - 0.13, z: chest.z - 0.33 }
+      const target = r?.target ?? rest
+      const blend = (k: keyof V3) => rest[k] + (target[k] - rest[k]) * w
+      ;(act.reach ??= {})[hand] = { target: { x: blend('x'), y: blend('y'), z: blend('z') }, w: 1, we: 1 }
+    }
+    if (reaches || loaded || acts.has(tr.entityId) || (dims.mocap && GAITS[st.gait].travels && (!st.clip || (st.clip.w ?? 1) < 1))) apply(st, dims, act)
   }
+}
+
+function apply(st: EntityState, dims: PersonDims, act: ActState): void {
+  const blending = !!st.clip && (st.clip.w ?? 1) < 1 && !st.clip.from && GAITS[st.gait].travels
+  if (dims.mocap && st.clip && !blending) st.clip = { ...st.clip, act }
+  else if (dims.mocap) st.acting = act
+  else st.joints = reachJoints(dims, addJoints(st.joints, actJoints(act)), act)
 }

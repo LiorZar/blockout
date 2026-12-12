@@ -79,7 +79,7 @@ export function parseBeats(text: string, script: DramaScript, spots: readonly st
   const lineIds = script.lines.map((l) => l.id)
   const findIn = (list: readonly string[], word: string): string | undefined => list.find((x) => x.toLowerCase() === word.toLowerCase())
   const person = (word: string): string => {
-    const hit = findIn(castNames, word.replace(/'s$/i, ''))
+    const hit = findIn(castNames, word.replace(/'s$/i, '').replace(/^"(.+)"$/, '$1'))
     if (!hit) throw new BeatError(`unknown person "${word}" (cast: ${castNames.join(', ')})`)
     return hit
   }
@@ -92,7 +92,7 @@ export function parseBeats(text: string, script: DramaScript, spots: readonly st
     const w = words.trim()
     if (kinds.xz && XZ.test(w)) return w
     if (kinds.who) {
-      const c = findIn(castNames, w)
+      const c = findIn(castNames, w.replace(/^"(.+)"$/, '$1'))
       if (c) return c
     }
     if (kinds.spot) {
@@ -153,7 +153,7 @@ export function parseBeats(text: string, script: DramaScript, spots: readonly st
         more = true
       }
     }
-    const sp = rest.indexOf(' ')
+    const sp = rest.startsWith('"') ? rest.indexOf('"', 1) + 1 : rest.indexOf(' ')
     const who = person(sp < 0 ? rest : rest.slice(0, sp))
     const body = sp < 0 ? '' : rest.slice(sp + 1).trim()
     const b = (verb: DramaVerb, extra: Partial<DramaBeat> = {}): DramaBeat => ({ ...beat, ...extra, who, verb, anchor: beat.anchor, line } as DramaBeat)
@@ -164,9 +164,9 @@ export function parseBeats(text: string, script: DramaScript, spots: readonly st
     if ((m = body.match(/^face (.+)$/i))) return b('face', { object: person(m[1]!) })
     if ((m = body.match(/^sit(?: on (.+))?$/i))) return b('sit', m[1] ? { object: spotOf(m[1], { spot: true }) } : {})
     if ((m = body.match(/^rise(?: from (.+))?$/i))) return b('rise', m[1] ? { object: spotOf(m[1], { spot: true }) } : {})
-    if ((m = body.match(/^stand beside (\S+)(?: (left|right))?(?: (touching|not touching))?$/i)))
+    if ((m = body.match(/^stand beside ("[^"]+"|\S+)(?: (left|right))?(?: (touching|not touching))?$/i)))
       return b('stand beside', { object: person(m[1]!), ...(m[2] ? { side: m[2].toLowerCase() as 'left' | 'right' } : {}), ...(m[3] ? { touching: m[3].toLowerCase() === 'touching' } : {}) })
-    if ((m = body.match(/^hand on (\S+?)(?:'s)? shoulder(?: for (\d+(?:\.\d+)?))?$/i))) return b('hand on shoulder', { object: person(m[1]!), ...(m[2] ? { forS: Number(m[2]) } : {}) })
+    if ((m = body.match(/^hand on ("[^"]+"|\S+?)(?:'s)? shoulder(?: for (\d+(?:\.\d+)?))?$/i))) return b('hand on shoulder', { object: person(m[1]!), ...(m[2] ? { forS: Number(m[2]) } : {}) })
     if ((m = body.match(/^take (.+)$/i))) return b('take', { object: spotOf(m[1]!, { spot: true }) })
     if ((m = body.match(/^(sip|eat)(?: (.+))?$/i))) return b(m[1]!.toLowerCase() as 'sip' | 'eat', m[2] ? { object: spotOf(m[2], { spot: true }) } : {})
     if ((m = body.match(/^put down (.+?)(?: on (.+))?$/i))) return b('put down', { object: spotOf(m[1]!, { spot: true }), ...(m[2] ? { on: spotOf(m[2], { spot: true }) } : {}) })
@@ -186,7 +186,7 @@ export function parseBeats(text: string, script: DramaScript, spots: readonly st
       if (!e || e === 'breath' || e === 'sigh') throw new BeatError(`unknown emotion "${m[1]}" (emotions: ${EMOTION_IDS.join(', ')})`)
       return b('react', { emotion: e })
     }
-    if ((m = body.match(/^say (\S+)(?: to (\S+))?$/i))) return b('say', { object: lineId(m[1]!), ...(m[2] ? { to: person(m[2]) } : {}) })
+    if ((m = body.match(/^say (\S+)(?: to ("[^"]+"|\S+))?$/i))) return b('say', { object: lineId(m[1]!), ...(m[2] ? { to: person(m[2]) } : {}) })
     const verb = body.split(' ')[0] ?? ''
     const known = DRAMA_VERBS.some((v) => v.verb.split(' ')[0] === verb.toLowerCase())
     throw new BeatError(known ? `can't read "${body}" (${DRAMA_VERBS.filter((v) => v.verb.split(' ')[0] === verb.toLowerCase()).map((v) => v.grammar).join(' · ')})` : `unknown verb "${verb}" (verbs: ${DRAMA_VERBS.map((v) => v.verb).join(', ')})`)
@@ -206,6 +206,21 @@ export function validateScript(raw: unknown): { script: DramaScript | null; erro
   if (typeof raw.beats !== 'string') errors.push('beats: a string (one beat per line)')
   const cast = Array.isArray(raw.cast) ? raw.cast : null
   if (!cast) errors.push('cast: not a list')
+  const distinct = (values: unknown[], path: string) => {
+    const keys = new Set<string>()
+    values.forEach((v, i) => {
+      if (!str(v)) return
+      const key = v.trim().normalize('NFC').toLowerCase()
+      if (keys.has(key)) errors.push(`${path}[${i}]: duplicate "${v}"`)
+      keys.add(key)
+    })
+  }
+  if (!cast?.length) errors.push('cast: at least one performer is required')
+  distinct(cast?.map((c) => c?.who) ?? [], 'cast.who')
+  distinct(cast?.map((c) => c?.roleId ?? c?.who) ?? [], 'cast.roleId')
+  distinct(cast?.map((c) => c?.entityId) ?? [], 'cast.entityId')
+  if (Array.isArray(raw.lines)) distinct(raw.lines.map((l) => l?.id), 'lines')
+  if (Array.isArray(raw.set)) distinct(raw.set.map((v) => v?.label), 'set')
   const names = new Set<string>()
   cast?.forEach((c, i) => {
     const p = `cast[${i}]`
@@ -215,6 +230,8 @@ export function validateScript(raw: unknown): { script: DramaScript | null; erro
     else names.add(c.who)
     if (!str(c.assetId) || !c.assetId.startsWith('person.')) errors.push(`${p}.assetId: a person asset id`)
     if (!obj(c.start) || !num(c.start.x) || !num(c.start.z) || !num(c.start.heading)) errors.push(`${p}.start: { x, z, heading } numbers`)
+    if (c.roleId !== undefined && !str(c.roleId)) errors.push(`${p}.roleId: a non-empty string`)
+    if (c.presence !== undefined && (!Array.isArray(c.presence) || c.presence.some((v) => !obj(v) || !num(v.from) || !num(v.to) || v.to <= v.from))) errors.push(`${p}.presence: expected increasing time spans`)
     if (c.posture !== 'stand' && c.posture !== 'sit') errors.push(`${p}.posture: "stand" or "sit"`)
     for (const k of ['build', 'height'] as const) if (c[k] !== undefined && !num(c[k])) errors.push(`${p}.${k}: a number`)
     if (c.entityId !== undefined && !str(c.entityId)) errors.push(`${p}.entityId: a string`)
@@ -232,6 +249,7 @@ export function validateScript(raw: unknown): { script: DramaScript | null; erro
     else ids.add(l.id)
     if (!str(l.who) || (cast && !names.has(l.who))) errors.push(`${p}.who: unknown person "${String(l.who)}" (cast: ${[...names].join(', ')})`)
     if (l.to !== undefined && (!str(l.to) || !names.has(l.to))) errors.push(`${p}.to: unknown person "${String(l.to)}"`)
+    if (l.still !== undefined && typeof l.still !== 'boolean') errors.push(`${p}.still: a boolean`)
     if (typeof l.text !== 'string') errors.push(`${p}.text: a string`)
     if (!num(l.start) || !num(l.end) || l.end < l.start) errors.push(`${p}.start / end: numbers, end not before start`)
     if (l.emotion !== undefined) {
@@ -257,10 +275,12 @@ export function validateScript(raw: unknown): { script: DramaScript | null; erro
       })
   }
   const shots = Array.isArray(raw.shots) ? raw.shots : null
-  if (!shots) errors.push('shots: not a list')
+  if (!shots?.length) errors.push('shots: at least one output shot is required')
+  distinct(shots?.map((s) => s?.id) ?? [], 'shots')
   shots?.forEach((s, i) => {
     const p = `shots[${i}]`
     if (!obj(s)) return errors.push(`${p}: not an object`)
+    if (s.cameraFromShotId !== undefined && !str(s.cameraFromShotId)) errors.push(`${p}.cameraFromShotId: a shot id`)
     if (!str(s.id)) errors.push(`${p}.id: a non-empty string`)
     if (!num(s.start) || !num(s.duration) || s.duration <= 0) errors.push(`${p}.start / duration: numbers, duration over 0`)
     return undefined

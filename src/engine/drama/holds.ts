@@ -9,6 +9,8 @@
  * PURE: no DOM / three.js / Electron.
  */
 
+import { reachWeight } from './acting'
+import type { FinalPose } from '../mocap/final-pose'
 import { personDims, poseEffectors, poseFrames, toWorld, type PersonDims } from '../skeleton'
 import type { BlockingTake, Entity, EntityState, HoldSpan, ReachPoint, V3 } from '../types'
 
@@ -24,18 +26,19 @@ const MOUTH_DOWN = 0.12
 const MOUTH_FWD = 0.12
 
 /** A reach target on a person (world), off its base state. */
-export function reachPoint(state: EntityState, dims: PersonDims, point: ReachPoint, scale = 1): V3 {
+export function reachPoint(state: EntityState, dims: PersonDims, point: ReachPoint, scale = 1, final?: FinalPose): V3 {
   const e = poseEffectors(dims, state.joints, state.clip)
   const world = (v: V3): V3 => toWorld(v, state.position, state.heading, scale)
   if (point === 'shoulderL' || point === 'shoulderR') {
-    const s = world(e[point])
+    const s = final?.points[point] ?? world(e[point])
     return { ...s, y: s.y + SHOULDER_TOP * scale }
   }
-  if (point === 'handL' || point === 'handR') return world(e[point])
+  if (point === 'handL' || point === 'handR') return final?.points[point] ?? world(e[point])
   if (point === 'mouth') {
     // In front of the mouth: under the head's centre, a little forward (a cup or a bite comes here).
-    const r = poseFrames(dims, state.joints, state.clip).head.r
-    return world({ x: e.head.x - r[1]! * MOUTH_DOWN - r[2]! * MOUTH_FWD, y: e.head.y - r[4]! * MOUTH_DOWN - r[5]! * MOUTH_FWD, z: e.head.z - r[7]! * MOUTH_DOWN - r[8]! * MOUTH_FWD })
+    const r = (final?.frames ?? poseFrames(dims, state.joints, state.clip)).head.r
+    const head = final?.points.head ?? world(e.head)
+    return toWorld({ x: -r[1]! * MOUTH_DOWN - r[2]! * MOUTH_FWD, y: -r[4]! * MOUTH_DOWN - r[5]! * MOUTH_FWD, z: -r[7]! * MOUTH_DOWN - r[8]! * MOUTH_FWD }, head, state.heading, scale)
   }
   if (point === 'back') {
     const r = poseFrames(dims, state.joints, state.clip).torso.r
@@ -46,24 +49,33 @@ export function reachPoint(state: EntityState, dims: PersonDims, point: ReachPoi
 
 /** A prop's grip (world). */
 export function gripOf(state: EntityState, scale = 1): V3 {
-  return { x: state.position.x, y: state.position.y + GRIP_UP * scale, z: state.position.z }
+  const off = gripOffset(state.heading, state.propTilt ?? 0, scale)
+  return { x: state.position.x + off.x, y: state.position.y + off.y, z: state.position.z + off.z }
+}
+
+function gripOffset(heading: number, tilt: number, scale: number): V3 {
+  return toWorld({ x: 0, y: GRIP_UP * Math.cos(tilt), z: GRIP_UP * Math.sin(tilt) }, { x: 0, y: 0, z: 0 }, heading, scale)
 }
 
 const HAND = { L: 'handL', R: 'handR' } as const
 
 /** Props held in hands at take time t: each prop inside a hold span rides its holder's palm (in place). */
-export function applyDramaHolds(entities: readonly Entity[], states: EntityState[], t: number, take?: BlockingTake): void {
+export function applyDramaHolds(entities: readonly Entity[], states: EntityState[], t: number, take?: BlockingTake, final?: (id: string) => FinalPose | undefined): void {
   const spans = (e: Entity): readonly HoldSpan[] => take?.tracks.find((tr) => tr.entityId === e.id)?.holds ?? e.holds ?? []
   for (const prop of entities) {
     if (prop.heldBy) continue
-    const span = spans(prop).find((s) => t >= s.from && t <= s.to)
+    const span = spans(prop).find((s) => t >= s.from && t < s.to)
     if (!span) continue
     const st = states.find((s) => s.entityId === prop.id)
     const holder = states.find((s) => s.entityId === span.by)
     const who = entities.find((e) => e.id === span.by)
     if (!st || !holder || !who || !who.assetId.startsWith('person.')) continue
-    const palm = toWorld(poseEffectors(personDims(who.assetId, who.params), holder.joints, holder.clip)[HAND[span.hand]], holder.position, holder.heading, who.transform.scale)
-    st.position = { x: palm.x, y: palm.y - GRIP_UP * prop.transform.scale, z: palm.z }
+    const palm = final?.(who.id)?.points[HAND[span.hand]] ?? toWorld(poseEffectors(personDims(who.assetId, who.params), holder.joints, holder.clip)[HAND[span.hand]], holder.position, holder.heading, who.transform.scale)
+    const sip = take?.tracks.find((tr) => tr.entityId === who.id)?.acting?.reaches?.find((r) => r.sip && r.hand === span.hand && t >= r.from && t <= r.to)
+    const tilt = sip ? 0.48 * reachWeight(sip, t) : 0
+    if (tilt) st.propTilt = tilt
+    const off = gripOffset(holder.heading, tilt, prop.transform.scale)
+    st.position = { x: palm.x - off.x, y: palm.y - off.y, z: palm.z - off.z }
     st.heading = holder.heading
     st.speed = 0
   }
@@ -71,9 +83,10 @@ export function applyDramaHolds(entities: readonly Entity[], states: EntityState
 
 /** Drop malformed hold spans from a loaded scene (entities' and take tracks'); never throws. */
 export function sanitizeDramaHolds(scene: { entities?: unknown; blocking?: unknown }): void {
+  const optionalPoint = (p?: V3) => p === undefined || !!p && Number.isFinite(p.x) && Number.isFinite(p.y) && Number.isFinite(p.z)
   const ok = (h: unknown): boolean => {
     const s = h as Partial<HoldSpan> | null
-    return !!s && typeof s === 'object' && typeof s.by === 'string' && !!s.by && (s.hand === 'L' || s.hand === 'R') && Number.isFinite(s.from) && Number.isFinite(s.to)
+    return !!s && typeof s === 'object' && typeof s.by === 'string' && !!s.by && (s.hand === 'L' || s.hand === 'R') && Number.isFinite(s.from) && Number.isFinite(s.to) && optionalPoint(s.source) && optionalPoint(s.destination)
   }
   const fix = (o: { holds?: unknown }): void => {
     if (o.holds === undefined) return

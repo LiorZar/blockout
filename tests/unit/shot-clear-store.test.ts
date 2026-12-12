@@ -10,6 +10,8 @@ import { createActorMark, createEntity, createProject } from '@engine/schema'
 import { parseFightScript } from '@engine/fight/script'
 import type { ShotSpec } from '@engine/shot'
 import type { FightDoc, ProjectDoc } from '@engine/types'
+import { registerDramaGeometry } from '@renderer/drama-geometry'
+import { BoxGeometry, Mesh } from 'three'
 
 const st = (): ReturnType<typeof useStore.getState> => useStore.getState()
 const SCRIPT = 'A jab cross to head -> block, hit\nB front kick to body -> hit\nB spinning back kick to body -> hit power 1\nA hook to head -> block'
@@ -96,4 +98,13 @@ describe('fight coverage keeps the set out of the sightline', () => {
     const marks = st().shot()!.camera.marks
     expect(marks.some((m) => m.shot?.subjectIds.length === 2 && m.shot.size === 'MS')).toBe(true)
   })
+})
+
+it('#28 measures loaded foreground blockers in the final camera world', () => {
+  const scene = createProject('drama').scenes[0]!
+  const e = createEntity('custom.foreground', 'gold', { x: 1, y: 1, z: 2 })
+  e.sourceFile = 'assets/foreground.glb'
+  scene.entities.push(e)
+  registerDramaGeometry(e.sourceFile, new Mesh(new BoxGeometry(1, 0.6, 0.1)))
+  expect(setBoxes(scene, scene.shots[0]!).some((b) => b.entityId === e.id && Math.abs(b.hx - 0.5) < 1e-6 && Math.abs(b.y1 - 1.3) < 1e-6)).toBe(true)
 })

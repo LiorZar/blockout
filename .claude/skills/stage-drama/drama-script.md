@@ -24,10 +24,10 @@ A drama script is JSON. Times are scene seconds (0 = the scene's first frame).
 }
 ```
 
-- **set** (optional): pieces placed when the scene has nothing by that label. Seats are chairs, stools, couches, benches (a seated cast member names one).
+- **set** (optional): pieces placed when the scene has nothing by that label. Use `assetId, label, x, z` and optional `y, rotationDeg, scale`. A compatible existing piece is borrowed. Seats are chairs, stools, couches, benches (a seated cast member names one).
 - **cast**: `assetId` a person; bots (`person.mocapMale` / `person.mocapFemale`) act fully. `build` 0.8–1.3 widens a body; `height` 0.8–1.2. `heading` is radians, 0 faces −Z, counter-clockwise.
 - **lines**: the voice span of each line. Tags stay in the text: `[quietly, weary]`, `[defiant]`, `[surprised] … [frustrated]` switch the speaker's emotion at that point; `[inhales]` / `[sighs]` breathe; a word in CAPITALS gets an emphasis. `emotion: [{ t, emotion }]` overrides the tags (any of: neutral, calm, tender, happy, excited, weary, sad, anxious, surprised, frustrated, angry, defiant).
-- **shots**: the storyboard; each becomes a Blockout shot named by its id.
+- **shots**: the storyboard; each gets a new owned shot and take. Specify `cameraFromShotId` to copy a source camera once. Update keeps the current shot camera and fps.
 
 ## Beats
 
@@ -54,3 +54,8 @@ One beat per line; `#` starts a comment.
 A spot is a set piece's label, a cast name, `door`, or `x, z`. `after L4` starts 0.3 s after L4 ends; `on L4` / `with L4` at its start; no anchor: after the same person's beat before. A typo is an error naming the line and the word.
 
 The director adds the rest by itself: listeners look at the speaker (seated ones twist in the chair), the speaker at whoever it talks to, gestures on about half the long phrases, a nod or a sigh now and then, a body turn when someone would have to look past 70°, and a living idle in every hold. A line can't start while its speaker walks unless the beat says `while walking`: the director moves the walk earlier or warns.
+
+
+Stage returns `entityIds` keyed by role. To use an existing actor, copy its ID and body from `get_state`, for example
+`{ "who": "Roland", "entityId": "char-roland", "assetId": "person.mocapMale", "start": { "x": 0, "z": 1, "heading": 0 }, "posture": "stand" }`.
+Omit borrowed height and build unless they match the actor. Give a stable `roleId` when editing a role label. Quote multiword names in beats, such as `"King Roland" nod`. Optional cast `presence: [{ from, to }]` bounds attention. Line `still: true` directs a still delivery. Inspect unknown tags and missed or unavailable checks before export.
