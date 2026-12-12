@@ -1,5 +1,6 @@
 /**
  * Mocap clips (fork addition; see MODIFICATIONS.md): the library's Mixamo
+ * (natural-motion: a clip state's acting layers on its pose, `act-pose.ts`)
  * takes as plain data. The renderer samples each FBX take at its frames and
  * registers per frame the core bones' world rotations and the hips joint
  * (entity space); the engine keeps them as rig rotations G relative to the
@@ -33,6 +34,7 @@ import { qconj, qmul, qnorm, qpow, qrot, qslerp, vadd, vscale, type Quat } from 
 import { lockKnees } from './contact-lock'
 import { plantFeet } from './footwork'
 import { seatLift } from './seat'
+import { actPose } from './act-pose'
 import { mocapRig } from './registry'
 import { BONE_INDEX, MOCAP_BONES, type MocapBone } from './rig'
 
@@ -583,11 +585,13 @@ export function mocapClipPose(m: MocapDims, st: ClipState, joints?: Record<strin
   const grounded = groundPose(m, pose, clear)
   const seat = st.seat ?? (w < 1 ? st.from?.seat : undefined)
   const lift = seat === undefined ? null : seatLift(m, grounded, seat)
-  if (lift) return chain(m, lift.G, lift.hips, grounded.XG)
+  // Fork (natural-motion): the acting layers on the finished pose (`act-pose.ts`); the hips and legs keep theirs.
+  const acted = (p: MocapPose): MocapPose => (st.act ? actPose(m, p, st.act) : p)
+  if (lift) return acted(chain(m, lift.G, lift.hips, grounded.XG))
   // Fork (qa-fixes): the feet step over root travel the clips don't make (`footwork.ts`).
-  if (!st.step) return grounded
+  if (!st.step) return acted(grounded)
   const feet = plantFeet(m, grounded, st.step, ends && st.from ? { a: groundPose(m, ends.a, ends.ca), b: groundPose(m, ends.b, ends.cb) } : undefined)
-  return feet ? chain(m, feet.G, feet.hips, grounded.XG) : grounded
+  return acted(feet ? chain(m, feet.G, feet.hips, grounded.XG) : grounded)
 }
 
 /** A bot's pose for joints and an optional clip state: the clip's (joints as its overlay), else the rig pose. */

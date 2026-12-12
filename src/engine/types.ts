@@ -1,4 +1,4 @@
-// Modified in this fork (2026): CameraMark.shot (live shot words), Scene.fights, ActorMark.lockFacing, ActorMark.posedMove, Entity.heldBy (weapons), ActorMark.clip / EntityState.clip (mocap clips), ClipState.step (bot footwork), EntityState.loopPhase (bot foot phase), MarkClip.as, MarkBase.handle (curve handles); see MODIFICATIONS.md.
+// Modified in this fork (2026): CameraMark.shot (live shot words), Scene.fights, ActorMark.lockFacing, ActorMark.posedMove, Entity.heldBy (weapons), ActorMark.clip / EntityState.clip (mocap clips), ClipState.step (bot footwork), EntityState.loopPhase (bot foot phase), MarkClip.as, MarkBase.handle (curve handles), MarkClip.live, EntityTrack.acting / holds, Entity.holds, ClipState.act, Scene.dramas and the acting and drama types (natural-motion); see MODIFICATIONS.md.
 /**
  * Blockout document model.
  *
@@ -111,6 +111,16 @@ export interface Entity {
    * dangling link is dropped on load.
    */
   heldBy?: HeldBy
+  /** Fork (natural-motion): spans (take seconds) when this prop is in a person's hand (src/engine/drama/holds.ts). */
+  holds?: HoldSpan[]
+}
+
+/** Fork (natural-motion): a prop in a hand from `from` to `to` (seconds). */
+export interface HoldSpan {
+  by: string
+  hand: 'L' | 'R'
+  from: number
+  to: number
 }
 
 /** Fork (weapons): who holds a weapon, and in which hand. */
@@ -197,6 +207,13 @@ export interface MarkClip {
   seat?: number
   /** Fork (set-routines): the motion preset this run plays when the clip isn't its own (a bot's tackle dives on the trip clip), for the prompt. */
   as?: string
+  /**
+   * Fork (natural-motion): a living hold. Wherever this mark's clip shows (held
+   * at the mark, before the first mark, after the last, blending in or out) its
+   * clock keeps running, `at + (t − mark.time)`, instead of freezing at `at`; a
+   * run of one clip from a living mark starts from that running time.
+   */
+  live?: boolean
 }
 
 /**
@@ -214,6 +231,8 @@ export interface ClipState {
   seat?: number
   /** Fork (qa-fixes): the feet step over root travel the clip doesn't make (src/engine/mocap/footwork.ts). */
   step?: ClipStep
+  /** Fork (natural-motion): the acting layered on the clip pose at t (src/engine/drama/acting.ts, mocap/act-pose.ts). */
+  act?: ActState
 }
 
 /**
@@ -252,6 +271,51 @@ export interface CameraMark extends MarkBase {
 export interface EntityTrack {
   entityId: string
   marks: ActorMark[]
+  /** Fork (natural-motion): a performer's acting over its marks (src/engine/drama/acting.ts); the Drama Director writes it. */
+  acting?: ActingTrack
+  /** Fork (natural-motion): a prop's hold spans in this take (they win over `Entity.holds`); the Drama Director writes them. */
+  holds?: HoldSpan[]
+}
+
+/** Fork (natural-motion): the emotion presets (src/engine/drama/emotions.ts). */
+export type EmotionId = 'neutral' | 'calm' | 'tender' | 'happy' | 'excited' | 'weary' | 'sad' | 'anxious' | 'surprised' | 'frustrated' | 'angry' | 'defiant'
+
+/** Fork (natural-motion): the part of the body a gesture clip plays on. */
+export type ActMask = 'upper' | 'arms' | 'head'
+
+/** Fork (natural-motion): where on a person (or a prop) a hand reaches. */
+export type ReachPoint = 'shoulderL' | 'shoulderR' | 'handL' | 'handR' | 'back' | 'grip' | 'mouth'
+
+/**
+ * Fork (natural-motion): layers of acting over a performer's base pose, each
+ * a closed-form function of take time (seconds): posture from emotion spans,
+ * gesture clips on part of the body, head beats, looks and reaches.
+ */
+export interface ActingTrack {
+  seed: number
+  posture?: { from: number; to: number; emotion: EmotionId; weight: number }[]
+  gestures?: { id: string; at: number; from: number; to: number; weight: number; mask: ActMask; mirror?: boolean }[]
+  beats?: { t: number; kind: 'nod' | 'shake' | 'tilt' | 'emphasis' | 'breath' | 'sigh'; count: number; speed: 'quick' | 'normal' | 'slow'; size: number }[]
+  /** `twist` (rad): yaw past the ±70° clamp the chest may add, all on the spine (a seated body turning in its chair). */
+  looks?: { from: number; to: number; target: { entityId: string } | { point: V3 }; lag: number; style?: 'hold' | 'avert' | 'dart'; twist?: number }[]
+  reaches?: { from: number; to: number; hand: 'L' | 'R'; target: { entityId: string; point: ReachPoint }; in: number; out: number }[]
+}
+
+/**
+ * Fork (natural-motion): what the acting adds at time t. Euler offsets
+ * (rad) in the joint channels' signs: x pitch (positive forward / down, as
+ * torsoX and headX), y yaw (positive counter-clockwise, as torsoY and headY),
+ * z roll (positive to the right, as torsoZ and headZ); shoulders raise
+ * (positive up).
+ */
+export interface ActState {
+  spine: V3
+  neck: V3
+  head: V3
+  shoulders: { L: number; R: number }
+  gesture?: { id: string; t: number; mirror?: boolean; w: number; mask: ActMask }
+  /** The reaching hands' targets, entity-local (metres, the body's own frame), their weights, and the elbow's (ahead, `we`). */
+  reach?: Partial<Record<'L' | 'R', { target: V3; w: number; we?: number }>>
 }
 
 /**
@@ -397,6 +461,70 @@ export interface FightDoc {
   coverage?: 'master' | 'punch-in' | 'over-shoulder' | 'follow'
 }
 
+/** Fork (natural-motion): a drama's performer (src/engine/drama/script.ts). Missing entities are spawned as mocap bots. */
+export interface DramaCast {
+  who: string
+  entityId?: string
+  assetId: string
+  build?: number
+  height?: number
+  start: { x: number; z: number; heading: number }
+  posture: 'stand' | 'sit'
+  /** The seat (a seat prop's label) a seated performer starts on. */
+  seat?: string
+}
+
+/** Fork (natural-motion): a spoken line, its voice span in scene seconds; the text keeps its tags and capitals. */
+export interface DramaLine {
+  id: string
+  who: string
+  to?: string
+  text: string
+  start: number
+  end: number
+  emotion?: { t: number; emotion: EmotionId }[]
+}
+
+/** Fork (natural-motion): a storyboard shot: a camera window into the performance (scene seconds). */
+export interface DramaShot {
+  id: string
+  start: number
+  duration: number
+  size?: string
+  angle?: string
+  movement?: string
+  subjects?: string[]
+  action?: string
+}
+
+/** Fork (natural-motion): a set piece a drama script brings (placed when the scene has nothing by that label). */
+export interface DramaSetPiece {
+  assetId: string
+  label: string
+  x: number
+  z: number
+  y?: number
+  rotationDeg?: number
+  scale?: number
+}
+
+/** Fork (natural-motion): what the Drama Director stages: cast, lines, beats (the beat grammar) and shots, and optionally its set. */
+export interface DramaScript {
+  name: string
+  seed: number
+  set?: DramaSetPiece[]
+  cast: DramaCast[]
+  lines: DramaLine[]
+  beats: string
+  shots: DramaShot[]
+}
+
+/** Fork (natural-motion): a staged drama: its script and the Blockout shot each storyboard shot became. */
+export interface DramaDoc extends DramaScript {
+  id: string
+  shotIds: Record<string, string>
+}
+
 export interface Scene {
   id: string
   name: string
@@ -407,6 +535,8 @@ export interface Scene {
   scans?: ScanRef[]
   /** Scripted fights (fork; the Fight Director). Their solved marks live in the blocking takes. */
   fights?: FightDoc[]
+  /** Fork (natural-motion): staged dramas (the Drama Director). Their solved marks and acting live in their shots' takes. */
+  dramas?: DramaDoc[]
   blocking: BlockingTake[]
   shots: Shot[]
   /**

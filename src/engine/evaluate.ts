@@ -1,4 +1,4 @@
-// Modified in this fork (2026): live shot marks (shot-track.ts) solved from the lens asked for, lockFacing actor marks, held weapons, posed moves stay on the floor (floor.ts), root angles on the shortest arc, mocap clip marks (mocap/clip-marks.ts), the speed on a mark's arrival, bot footwork windows (the legs handed to clipStateAt), a tracked person aimed at its posed body when low (track-aim.ts), a leg into a posed move on the gait it departs with, a bot's foot phase (mocap/loop-phase.ts), a bot's speed as its first leg sets off, the entity states alone (evaluateEntities), speed warnings that know what a vehicle can do, legs bent by mark handles; see MODIFICATIONS.md.
+// Modified in this fork (2026): live shot marks (shot-track.ts) solved from the lens asked for, lockFacing actor marks, held weapons, posed moves stay on the floor (floor.ts), root angles on the shortest arc, mocap clip marks (mocap/clip-marks.ts), the speed on a mark's arrival, bot footwork windows (the legs handed to clipStateAt), a tracked person aimed at its posed body when low (track-aim.ts), a leg into a posed move on the gait it departs with, a bot's foot phase (mocap/loop-phase.ts), a bot's speed as its first leg sets off, the entity states alone (evaluateEntities), speed warnings that know what a vehicle can do, legs bent by mark handles, glide warnings (drama/glide.ts), acting tracks (drama/apply.ts), props in a hand (drama/holds.ts); see MODIFICATIONS.md.
 /**
  * The heart of Blockout: state(t).
  *
@@ -23,8 +23,12 @@ import { solveShot, type ShotSpec, type ShotSubject, type SolvedShot } from './s
 import { evaluateShotTrack, shotTrackSegment } from './shot-track'
 import { applyHolds } from './weapons'
 import { trackAim } from './track-aim'
+import { glideWarnings, type GlideWarning } from './drama/glide'
+import { applyActing } from './drama/apply'
+import { applyDramaHolds } from './drama/holds'
 import type {
   ActorMark,
+  BlockingTake,
   CameraMark,
   CameraState,
   Entity,
@@ -220,6 +224,9 @@ export class ShotEvaluator {
   private rigNoise: RigNoise
   private staticEntities: Entity[] = []
 
+  /** Fork (natural-motion): the shot's take (its acting tracks). */
+  private readonly take: BlockingTake | undefined
+
   /** Fork (qa-fixes): false leaves a bot's feet to its clips (no footwork windows, mocap/footwork.ts): the fight solve's own checks. */
   private readonly footwork: boolean
 
@@ -231,6 +238,7 @@ export class ShotEvaluator {
     this.rigNoise = new RigNoise(shot.camera.rig, shot.camera.seed)
 
     const take = scene.blocking.find((b) => b.id === shot.blockingTakeId) ?? scene.blocking[0]
+    this.take = take
     const tracked = new Set<string>()
     if (take) {
       for (const track of take.tracks) {
@@ -334,6 +342,9 @@ export class ShotEvaluator {
     // Fork: held weapons ride their holder's hand (src/engine/weapons.ts); a bot's arm eases off its own body
     // looking at its marks a moment either side (`holderAt`).
     applyHolds(this.scene.entities, entities, { time, states: this.holderAt })
+    // Fork (natural-motion): the acting tracks on the base poses (drama/apply.ts).
+    applyActing(this.scene, this.take, entities, time)
+    applyDramaHolds(this.scene.entities, entities, time, this.take)
 
     return { time, camera: this.evaluateCamera(time, entities), entities }
   }
@@ -343,6 +354,8 @@ export class ShotEvaluator {
     const time = Math.min(Math.max(0, t), this.shot.duration)
     const entities = this.trackStates(time)
     applyHolds(this.scene.entities, entities, { time, states: this.holderAt })
+    applyActing(this.scene, this.take, entities, time)
+    applyDramaHolds(this.scene.entities, entities, time, this.take)
     return entities
   }
 
@@ -409,7 +422,7 @@ export class ShotEvaluator {
       const u = r.leg ? easedProgress(r.legProgress, r.leg.from.easeOut, r.leg.to.easeIn) : 0
       const clip = entity.assetId.startsWith('person.') ? clipStateAt(r, time, u, entity, this.footwork ? legs : undefined) : undefined
       const position = clip
-        ? clipPosition(entity, r, u, heading, r.position)
+        ? clipPosition(entity, r, u, heading, r.position, clip)
         : grounded && from?.joints && to?.joints && entity.assetId.startsWith('person.')
           ? {
               ...r.position,
@@ -716,6 +729,17 @@ export class ShotEvaluator {
 
   /** Fork (street-kit): the memo of warnings(). */
   private speedWarnings: SpeedWarning[] | null = null
+
+  /** Fork (natural-motion): a bot's root travelling under a clip that doesn't step it (drama/glide.ts); worked out once per evaluator. */
+  glides(): GlideWarning[] {
+    if (!this.glideMemo) {
+      // Only a bot on clip marks can glide; its base states (no acting, no holds) are all the check reads.
+      const clips = [...this.entityLegs.values()].some((t) => t.marks.some((m) => m.clip))
+      this.glideMemo = clips ? glideWarnings(this, this.scene, 1 / 24, (t) => this.trackStates(Math.min(Math.max(0, t), this.shot.duration))) : []
+    }
+    return this.glideMemo
+  }
+  private glideMemo: GlideWarning[] | null = null
 
   /** Fork (street-kit): a vehicle's top speed, launches, stops and corners over the shot (vehicle-speed.ts). */
   private vehicleWarnings(entity: Entity, legs: Leg<ActorMark>[], limits: NonNullable<ReturnType<typeof vehicleLimits>>): SpeedWarning[] {

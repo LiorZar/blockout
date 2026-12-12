@@ -1,4 +1,4 @@
-// Modified for cross-platform Windows support in 2026, and in this fork (scene.fights and heldBy migration, malformed mark clips dropped); see MODIFICATIONS.md.
+// Modified for cross-platform Windows support in 2026, and in this fork (scene.fights and heldBy migration, malformed mark clips dropped, natural-motion acting sanitized); see MODIFICATIONS.md.
 /**
  * Document creation, validation, and git-friendly serialization.
  * Projects are folders; this module owns the JSON shape. Serialization is
@@ -22,6 +22,9 @@ import type {
 import { normalizeProjectRelativePath } from '../shared/portable-paths'
 import { sanitizeHolds } from './weapons'
 import { sanitizeClipMarks } from './mocap/clip-marks'
+import { sanitizeActing } from './drama/acting'
+import { sanitizeDramaHolds } from './drama/holds'
+import { sanitizeDramas } from './drama/script'
 
 export const SCHEMA_VERSION = 1 as const
 
@@ -256,6 +259,10 @@ function migrateProject(doc: ProjectDoc): ProjectDoc {
     sanitizeHolds(scene.entities)
     // Fork: mocap clip marks — a malformed optional `clip` is dropped.
     sanitizeClipMarks(scene)
+    // Fork (natural-motion): acting tracks — malformed entries are dropped.
+    sanitizeActing(scene)
+    sanitizeDramaHolds(scene)
+    sanitizeDramas(scene)
     // Fork: scripted fights (src/engine/fight/) — missing or malformed → [].
     const fights = (scene as { fights?: unknown }).fights
     scene.fights = Array.isArray(fights)

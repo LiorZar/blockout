@@ -1,0 +1,197 @@
+{
+  "name": "The return (test scene)",
+  "seed": 20261211,
+  "set": [
+    {
+      "assetId": "furniture.diningTable",
+      "label": "table",
+      "x": 0,
+      "z": 0
+    },
+    {
+      "assetId": "furniture.chair",
+      "label": "father chair",
+      "x": 0,
+      "z": -0.95,
+      "rotationDeg": 180
+    },
+    {
+      "assetId": "furniture.chair",
+      "label": "mother chair",
+      "x": 0.75,
+      "z": -0.3,
+      "rotationDeg": 90
+    },
+    {
+      "assetId": "prop.cup",
+      "label": "tea",
+      "x": 0.38,
+      "y": 0.76,
+      "z": -0.32
+    },
+    {
+      "assetId": "prop.plate",
+      "label": "bread",
+      "x": 0.02,
+      "y": 0.76,
+      "z": -0.55
+    },
+    {
+      "assetId": "furniture.door",
+      "label": "door",
+      "x": 0,
+      "z": 5
+    }
+  ],
+  "cast": [
+    {
+      "who": "Father",
+      "assetId": "person.mocapMale",
+      "build": 1.25,
+      "start": {
+        "x": 0,
+        "z": -0.95,
+        "heading": 3.14159
+      },
+      "posture": "sit",
+      "seat": "father chair"
+    },
+    {
+      "who": "Mother",
+      "assetId": "person.mocapFemale",
+      "start": {
+        "x": 0.75,
+        "z": -0.3,
+        "heading": 1.5708
+      },
+      "posture": "sit",
+      "seat": "mother chair"
+    },
+    {
+      "who": "Son",
+      "assetId": "person.mocapMale",
+      "start": {
+        "x": 0,
+        "z": 4.6,
+        "heading": 0
+      },
+      "posture": "stand"
+    }
+  ],
+  "lines": [
+    {
+      "id": "L1",
+      "who": "Son",
+      "to": "Father",
+      "text": "[quietly] Father. I came back.",
+      "start": 3.9,
+      "end": 5.2
+    },
+    {
+      "id": "L2",
+      "who": "Father",
+      "to": "Son",
+      "text": "[surprised] You came BACK? After two years?",
+      "start": 5.6,
+      "end": 7.8
+    },
+    {
+      "id": "L3",
+      "who": "Mother",
+      "to": "Son",
+      "text": "[tender] Sit down, eat something.",
+      "start": 8.2,
+      "end": 9.8
+    },
+    {
+      "id": "L4",
+      "who": "Son",
+      "to": "Mother",
+      "text": "[weary] I can't stay. I only came to say goodbye.",
+      "start": 13.4,
+      "end": 15.4
+    },
+    {
+      "id": "L5",
+      "who": "Father",
+      "to": "Son",
+      "text": "[angry] Goodbye? You NEVER change.",
+      "start": 20.0,
+      "end": 21.6
+    },
+    {
+      "id": "L6",
+      "who": "Son",
+      "to": "Father",
+      "text": "[defiant] No. This time I mean it.",
+      "start": 22.4,
+      "end": 24.0
+    }
+  ],
+  "beats": "# The son comes in from the door and stops at the table, then speaks.\nSon walk to table at 0.6\nSon stop\nSon say L1 to Father\n# Tea and bread while he crosses the room.\nMother sip at 1.0\nFather eat at 1.4\nMother nod x2 quick after L2\nSon stand beside Mother left not touching after L3\nSon hand on Mother's shoulder after L4\nFather rise from father chair after L4\nFather walk to Son\nSon turn to Father on L5",
+  "shots": [
+    {
+      "id": "S1",
+      "start": 0,
+      "duration": 5.4,
+      "size": "WS",
+      "angle": "eye",
+      "movement": "static",
+      "subjects": [
+        "Son",
+        "Father",
+        "Mother"
+      ],
+      "action": "The son comes in and stops at the table."
+    },
+    {
+      "id": "S2",
+      "start": 5.4,
+      "duration": 4.6,
+      "size": "MS",
+      "angle": "eye",
+      "movement": "static",
+      "subjects": [
+        "Father"
+      ],
+      "action": "The father, surprised; the mother answers."
+    },
+    {
+      "id": "S3",
+      "start": 10.0,
+      "duration": 5.6,
+      "size": "MS",
+      "angle": "eye",
+      "movement": "static",
+      "subjects": [
+        "Son",
+        "Mother"
+      ],
+      "action": "The son stands by his mother and puts a hand on her shoulder."
+    },
+    {
+      "id": "S4",
+      "start": 15.6,
+      "duration": 4.2,
+      "size": "MS",
+      "angle": "low",
+      "movement": "slow-push-in",
+      "subjects": [
+        "Father"
+      ],
+      "action": "The father rises and steps toward his son."
+    },
+    {
+      "id": "S5",
+      "start": 19.8,
+      "duration": 4.2,
+      "size": "MCU",
+      "angle": "eye",
+      "movement": "static",
+      "subjects": [
+        "Son"
+      ],
+      "action": "The son turns to face his father and answers."
+    }
+  ]
+}

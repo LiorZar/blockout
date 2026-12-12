@@ -1,4 +1,4 @@
-// Modified for cross-platform Windows support and the fork's fight re-solve and vehicle speed warnings in 2026; see MODIFICATIONS.md.
+// Modified for cross-platform Windows support and the fork's fight re-solve, vehicle speed warnings and glide warnings (natural-motion) in 2026; see MODIFICATIONS.md.
 /**
  * Shoot-mode bottom timeline: transport, a scrubbable second-ruler, and one
  * lane per moving entity (camera first) with draggable mark pills. Reads and
@@ -330,6 +330,12 @@ export function Timeline(): JSX.Element {
                   {suggestionLabel(w.verdict.suggestion)}
                 </>
               )}
+            </span>
+          ))}
+          {/* Fork (natural-motion): a bot gliding under a clip that doesn't step it. */}
+          {evaluator?.glides().map((g) => (
+            <span key={`glide-${g.entityId}-${g.from}`} className="warning-chip" style={{ cursor: 'pointer' }} onClick={() => setSelection({ kind: 'entity', entityId: g.entityId })}>
+              ⚠ {g.message}
             </span>
           ))}
         </div>

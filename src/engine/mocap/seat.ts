@@ -7,7 +7,9 @@
  * reach slides toward the point under its hip. The seat stops the buttocks
  * as a real one does: nothing changes while they are above it, so a
  * stand-to-sit comes down onto it. A seat lower than the clip's isn't sat
- * down onto.
+ * down onto. Fork (natural-motion): within SOFT of the seat top the lift
+ * eases in and out (a quadratic band), so hips rising off a seat leave it
+ * without a kink; deeper than that they rest on it exactly.
  *
  * PURE: no DOM / three.js / Electron.
  */
@@ -21,6 +23,9 @@ const I = BONE_INDEX
 
 /** A thigh's support points this far down it (0 hip … 1 knee) or less sit on the seat. */
 const SEAT_SPAN = 0.5
+
+/** Fork (natural-motion): the band around a seat top over which the lift eases in and out (m). */
+const SOFT = 0.025
 
 /** A leg that has to reach keeps this share of its length (a little bend). */
 const REACH = 0.995
@@ -115,11 +120,16 @@ function liftBy(pose: MocapPose, d: number): MocapPose {
  * when the hips are on or above the seat.
  */
 export function seatLift(m: MocapDims, pose: MocapPose, seat: number): { G: Quat[]; hips: V3 } | null {
-  let d = seat - seatContactY(m, pose)
-  if (!(d > 1e-6)) return null
+  const contact = seatContactY(m, pose)
+  const gap = seat - contact
+  // Fork (natural-motion): the lift eases over the band ±SOFT around the seat top.
+  const lift = gap >= SOFT ? gap : gap > -SOFT ? (gap + SOFT) ** 2 / (4 * SOFT) : 0
+  if (!(lift > 1e-6)) return null
+  const target = contact + lift
+  let d = lift
   let lifted = liftBy(pose, d)
   for (let k = 0; k < 4; k++) {
-    const miss = seat - seatContactY(m, lifted)
+    const miss = target - seatContactY(m, lifted)
     if (Math.abs(miss) < 1e-4) break
     d += miss
     lifted = liftBy(pose, d)

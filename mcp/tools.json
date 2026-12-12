@@ -2060,5 +2060,123 @@
       },
       "additionalProperties": false
     }
+  },
+  {
+    "name": "stage_drama",
+    "title": "Stage a drama",
+    "description": "Stage a drama scene from a drama script as one continuous performance: walks that step and ease in and out, turns, sits and rises on the scene's seats, living holds that breathe, listeners looking at the speaker, the speaker gesturing on some phrases, nods, emphasis on CAPITAL words, posture from the line tags' emotions, hands on shoulders, props taken, sipped and put down. Each storyboard shot becomes a Blockout shot (named by its id, reused when one exists) on its own take, a window into the same performance, so cuts match. Missing cast spawn as mocap bots. Returns { dramaId, shots, report } with the director's notes, warnings and the motion check of every shot. A beat that doesn't parse is an error naming its line and word, and nothing changes.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "script": {
+          "type": "object",
+          "description": "A drama script: { name, seed, cast: [{ who, assetId (person.mocapMale / person.mocapFemale), build?, height?, entityId?, start: { x, z, heading (rad) }, posture: stand|sit, seat? (a seat's label) }], lines: [{ id, who, to?, text (tags and CAPITALS kept), start, end (scene seconds), emotion?: [{ t, emotion }] }], beats: one beat per line in the beat grammar (list_drama_verbs), shots: [{ id, start, duration, size?, angle?, movement?, subjects?, action? }] }."
+        }
+      },
+      "required": [
+        "script"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "update_drama",
+    "title": "Re-stage a drama",
+    "description": "Re-solve a staged drama from an edited script and rewrite its shots' takes (other shots are untouched). Same result as stage_drama.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "dramaId": {
+          "type": "string",
+          "description": "Drama id from stage_drama or get_state."
+        },
+        "script": {
+          "type": "object",
+          "description": "A drama script: { name, seed, cast: [{ who, assetId (person.mocapMale / person.mocapFemale), build?, height?, entityId?, start: { x, z, heading (rad) }, posture: stand|sit, seat? (a seat's label) }], lines: [{ id, who, to?, text (tags and CAPITALS kept), start, end (scene seconds), emotion?: [{ t, emotion }] }], beats: one beat per line in the beat grammar (list_drama_verbs), shots: [{ id, start, duration, size?, angle?, movement?, subjects?, action? }] }."
+        }
+      },
+      "required": [
+        "dramaId",
+        "script"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "get_drama",
+    "title": "Read a drama",
+    "description": "A staged drama's script and its report: the director's notes and warnings and the motion check of every shot.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "dramaId": {
+          "type": "string",
+          "description": "Drama id from stage_drama or get_state."
+        }
+      },
+      "required": [
+        "dramaId"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true
+    }
+  },
+  {
+    "name": "delete_drama",
+    "title": "Remove a drama",
+    "description": "Forget a staged drama. Its shots, cast and marks stay; it can no longer be re-staged.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "dramaId": {
+          "type": "string",
+          "description": "Drama id from stage_drama or get_state."
+        }
+      },
+      "required": [
+        "dramaId"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "destructiveHint": true
+    }
+  },
+  {
+    "name": "list_drama_verbs",
+    "title": "List drama verbs",
+    "description": "The beat grammar a drama script's beats use: each verb with its grammar and an example. Every beat may end with [at <t> | after <line> | on <line> | with <line>] [quick | slow] [while walking].",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true
+    }
+  },
+  {
+    "name": "check_motion",
+    "title": "Check the motion",
+    "description": "The natural-motion check of a shot: nobody still over 0.5 s, listeners on the speaker (20°, 70 % of each line, after 0.4 s), no one-frame pops (pelvis 3 cm, hands 8 cm), planted feet sliding at most 3 cm, reaching hands within 2 cm, walks of 1 m or more at 1.1–1.5 m/s easing 0.5 s in and out, and no glides. With dramaId, every shot of that drama and the looks from its lines; with shotId alone, that shot without the looks. Returns a report per shot, each metric's worst value against its limit and where.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "shotId": {
+          "type": "string",
+          "description": "A shot id (default: the active shot)."
+        },
+        "dramaId": {
+          "type": "string",
+          "description": "A drama id: check its shots with its lines."
+        }
+      },
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true
+    }
   }
 ]

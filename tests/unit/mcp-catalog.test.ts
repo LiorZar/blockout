@@ -49,6 +49,14 @@ describe('MCP tool catalog', () => {
     for (const name of ['hold_weapon', 'drop_weapon', 'list_weapons']) expect(names).toContain(name)
   })
 
+  // Fork (natural-motion): the Drama Director's tools.
+  it('has the drama tools', () => {
+    const byName = new Map(tools.map((t) => [t.name, t]))
+    for (const name of ['stage_drama', 'update_drama', 'get_drama', 'delete_drama', 'list_drama_verbs', 'check_motion']) expect(byName.has(name), name).toBe(true)
+    for (const name of ['get_drama', 'list_drama_verbs', 'check_motion']) expect(byName.get(name)?.annotations?.readOnlyHint, name).toBe(true)
+    expect(byName.get('delete_drama')?.annotations?.destructiveHint).toBe(true)
+  })
+
   it('catalog and renderer handler cover each other', () => {
     // top-level action cases only (4-space indent inside execute()); nested switches must not count
     const cases = [...handlerSrc.matchAll(/^ {4}case '([a-z_]+)'/gm)].map((m) => m[1])

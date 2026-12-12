@@ -1,0 +1,373 @@
+// Fork addition (2026): the acting track at time t (posture, head beats; looks, gestures and reaches in later layers); see MODIFICATIONS.md.
+/**
+ * An acting track (`EntityTrack.acting`) evaluated at take time t: every
+ * layer is a closed-form function of t, its own data and the other
+ * performers' base poses at t (`ActingCtx.base`, the states before any
+ * acting), so nothing accumulates and two performers acting on each other
+ * never loop.
+ *
+ * PURE: no DOM / three.js / Electron.
+ */
+
+import { smoothstep } from '../easing'
+import { mulberry32 } from './blocking'
+import { EMOTIONS } from './emotions'
+import { gripOf, reachPoint } from './holds'
+import { poseEffectors, toWorld, type PersonDims } from '../skeleton'
+import type { ActingTrack, ActState, EmotionId, EntityState, V3 } from '../types'
+
+/** What a performer's acting sees at t: itself and every performer's base state (before acting). */
+export interface ActingCtx {
+  self: EntityState
+  dims: PersonDims
+  base: Map<string, { state: EntityState; dims: PersonDims; scale?: number }>
+  /** The performer's entity scale (default 1). */
+  scale?: number
+  /** Every other entity's state (props a hand reaches for), with its scale. */
+  props?: Map<string, { state: EntityState; scale?: number }>
+}
+
+/** A posture preset's offsets (the ActState signs; shoulders raise, positive up). */
+export interface Posture {
+  spine: V3
+  neck: V3
+  head: V3
+  shoulders: number
+}
+
+/** The posture of an emotion (its preset's, `emotions.ts`). */
+export function postureOf(e: EmotionId): Posture {
+  return (EMOTIONS[e] ?? EMOTIONS.neutral).posture
+}
+
+/** A posture span blends in over this after its start and out over this after its end (s): spans that abut crossfade. */
+export const POSTURE_BLEND = 0.5
+
+const zeroAct = (): ActState => ({ spine: { x: 0, y: 0, z: 0 }, neck: { x: 0, y: 0, z: 0 }, head: { x: 0, y: 0, z: 0 }, shoulders: { L: 0, R: 0 } })
+
+const addV = (a: V3, b: V3, w = 1): void => {
+  a.x += b.x * w
+  a.y += b.y * w
+  a.z += b.z * w
+}
+
+/** A span's weight envelope: in over POSTURE_BLEND from `from`, out over it from `to`. */
+function envelope(t: number, from: number, to: number): number {
+  if (t < from || t > to + POSTURE_BLEND) return 0
+  return smoothstep((t - from) / POSTURE_BLEND) * (1 - smoothstep((t - to) / POSTURE_BLEND))
+}
+
+/** The posture offsets at t (added into `out`); whether any span is on. */
+function postureInto(track: ActingTrack, t: number, out: ActState): boolean {
+  let on = false
+  for (const s of track.posture ?? []) {
+    const w = s.weight * envelope(t, s.from, s.to)
+    if (w <= 0) continue
+    on = true
+    const p = postureOf(s.emotion)
+    addV(out.spine, p.spine, w)
+    addV(out.neck, p.neck, w)
+    addV(out.head, p.head, w)
+    out.shoulders.L += p.shoulders * w
+    out.shoulders.R += p.shoulders * w
+  }
+  return on
+}
+
+/** A head beat's period (s) by speed. */
+export const BEAT_PERIOD = { quick: 0.28, normal: 0.4, slow: 0.6 } as const
+
+type Beat = NonNullable<ActingTrack['beats']>[number]
+
+/** A head beat's parts at t: undefined outside it. */
+export function beatAt(beat: Beat, t: number): Partial<Pick<ActState, 'spine' | 'neck' | 'head'>> & { shoulders?: number } | undefined {
+  const u = t - beat.t
+  const size = beat.size
+  if (beat.kind === 'breath' || beat.kind === 'sigh') {
+    const D = 0.8
+    if (u < 0 || u > D) return undefined
+    const s = Math.sin((Math.PI * u) / D) * size * (beat.kind === 'breath' ? 1 : -1)
+    return { spine: { x: -0.05 * s, y: 0, z: 0 }, shoulders: 0.04 * s }
+  }
+  const P = BEAT_PERIOD[beat.speed] ?? BEAT_PERIOD.normal
+  const count = beat.kind === 'emphasis' || beat.kind === 'tilt' ? 1 : Math.max(1, Math.round(beat.count))
+  const A = size * (beat.kind === 'emphasis' ? 0.12 : 0.18)
+  const run = count * P
+  const SETTLE = 0.25
+  const ANTIC = 0.1
+  if (u < -ANTIC || u > run + SETTLE) return undefined
+  let v: number
+  if (beat.kind === 'tilt') v = u < 0 ? 0 : u <= run ? A * Math.sin((Math.PI * u) / run) : 0
+  else if (u < 0) v = -0.15 * A * Math.sin((Math.PI * (u + ANTIC)) / ANTIC)
+  else if (u <= run) v = beat.kind === 'shake' ? A * Math.sin((2 * Math.PI * u) / P) : A * Math.sin((Math.PI * u) / P) ** 2
+  else {
+    // A damped settle the other way.
+    const s = (u - run) / SETTLE
+    v = -0.1 * A * Math.sin(Math.PI * s) * (1 - s)
+  }
+  if (beat.kind === 'shake') return { neck: { x: 0, y: 0.2 * v, z: 0 }, head: { x: 0, y: 0.8 * v, z: 0 } }
+  if (beat.kind === 'tilt') return { neck: { x: 0, y: 0, z: 0.3 * v }, head: { x: 0, y: 0, z: 0.7 * v } }
+  return { neck: { x: 0.3 * v, y: 0, z: 0 }, head: { x: 0.7 * v, y: 0, z: 0 } }
+}
+
+/** The head beats at t (added into `out`); whether any is on. */
+function beatsInto(track: ActingTrack, t: number, out: ActState): boolean {
+  let on = false
+  for (const b of track.beats ?? []) {
+    const r = beatAt(b, t)
+    if (!r) continue
+    on = true
+    if (r.spine) addV(out.spine, r.spine)
+    if (r.neck) addV(out.neck, r.neck)
+    if (r.head) addV(out.head, r.head)
+    if (r.shoulders) {
+      out.shoulders.L += r.shoulders
+      out.shoulders.R += r.shoulders
+    }
+  }
+  return on
+}
+
+/* --------------------------------- look --------------------------------- */
+
+/** The look's reach (rad): yaw and pitch past these turn the body instead (the director's job). */
+export const LOOK_YAW = (70 * Math.PI) / 180
+export const LOOK_PITCH = (35 * Math.PI) / 180
+/** Past this yaw a target going round behind lets the head ease back to the front by 180° (it never whips across). */
+const BEHIND = (130 * Math.PI) / 180
+/** The turn's share on the chest (split over Spine1 / Spine2), the neck and the head. */
+const SPREAD = { spine: 0.2, neck: 0.3, head: 0.5 }
+
+type Look = NonNullable<ActingTrack['looks']>[number]
+
+/** A clamped yaw: itself up to `limit`, held there to BEHIND (or 20° past the limit), then back to 0 at straight behind (continuous). */
+function clampYaw(y: number, limit = LOOK_YAW): number {
+  const a = Math.abs(y)
+  const behind = Math.max(BEHIND, limit + (20 * Math.PI) / 180)
+  if (a <= limit) return y
+  if (a <= behind) return Math.sign(y) * limit
+  return Math.sign(y) * limit * Math.max(0, (Math.PI - a) / (Math.PI - behind))
+}
+
+/** A person's head in the world, from its base state. */
+function headOf(state: EntityState, dims: PersonDims, scale = 1): V3 {
+  return toWorld(poseEffectors(dims, state.joints, state.clip).head, state.position, state.heading, scale)
+}
+
+/** The yaw (counter-clockwise) and pitch (down positive) from the performer's head to a world point, in its body frame, clamped (`twist` past the clamp). */
+function lookAngles(ctx: ActingCtx, target: V3, twist = 0): { yaw: number; pitch: number } {
+  const from = headOf(ctx.self, ctx.dims, ctx.scale)
+  const dx = target.x - from.x
+  const dz = target.z - from.z
+  const h = ctx.self.heading
+  // The direction in the body's frame (toWorld turned back).
+  const lx = dx * Math.cos(h) - dz * Math.sin(h)
+  const lz = dx * Math.sin(h) + dz * Math.cos(h)
+  const yaw = Math.atan2(-lx, -lz)
+  const pitch = -Math.atan2(target.y - from.y, Math.max(1e-6, Math.hypot(lx, lz)))
+  return { yaw: clampYaw(yaw, LOOK_YAW + twist), pitch: Math.min(LOOK_PITCH, Math.max(-LOOK_PITCH, pitch)) }
+}
+
+/** The chest, neck and head offsets of a look at `target` (world) at weight w: the clamped turn spread 20 / 30 / 50 %. */
+export function lookAt(ctx: ActingCtx, target: V3, w: number): { spine: V3; neck: V3; head: V3 } {
+  const { yaw, pitch } = lookAngles(ctx, target)
+  const part = (k: number): V3 => ({ x: pitch * k * w, y: yaw * k * w, z: 0 })
+  return { spine: part(SPREAD.spine), neck: part(SPREAD.neck), head: part(SPREAD.head) }
+}
+
+/** Where a look span aims at t: a point, or another person's head (its base pose at t); undefined when the person isn't there. */
+function lookTarget(look: Look, ctx: ActingCtx): V3 | undefined {
+  if ('point' in look.target) return look.target.point
+  const b = ctx.base.get(look.target.entityId)
+  return b ? headOf(b.state, b.dims, b.scale) : undefined
+}
+
+/** Seconds a look blends onto a new target, a small turn to a full one (a dart takes 2/3 of it), and back to the front after its span. */
+const LOOK_IN: [number, number] = [0.3, 0.6]
+const LOOK_DART = 2 / 3
+/** The longest a look's mean pace runs (rad/s), so a turn past the clamp (a seated twist) takes longer still. */
+const TURN_PACE = (120 * Math.PI) / 180
+const LOOK_OUT = 0.6
+
+/** A look span's glance-aways (seeded): every 3–6 s in a span over 3 s, each 0.6–1.0 s, 25–40° off to the far side (or 20° down when averting). */
+function glanceAt(track: ActingTrack, i: number, look: Look, t: number, yaw: number): { yaw: number; pitch: number } {
+  const start = look.from + look.lag
+  if (look.to - start <= 3) return { yaw: 0, pitch: 0 }
+  // Seeded by the span's own shape (not its index or its times), so a shot's slice of the track glances as the whole does.
+  void i
+  const rng = mulberry32((track.seed * 7919 + Math.round((look.to - look.from) * 1000) * 104729 + Math.round(look.lag * 1000) + 17) >>> 0)
+  const dart = look.style === 'dart'
+  let at = start + (dart ? 1.5 + rng() * 1.5 : 3 + rng() * 3)
+  while (at < look.to - 1) {
+    const len = dart ? 0.4 + rng() * 0.3 : 0.6 + rng() * 0.4
+    const size = ((25 + rng() * 15) * Math.PI) / 180
+    const side = Math.abs(yaw) > 0.05 ? -Math.sign(yaw) : rng() < 0.5 ? -1 : 1
+    if (t >= at && t <= at + len) {
+      const e = Math.sin((Math.PI * (t - at)) / len) ** 2
+      return look.style === 'avert' ? { yaw: 0, pitch: ((20 * Math.PI) / 180) * e } : { yaw: side * size * e, pitch: 0 }
+    }
+    at += len + (dart ? 1.5 + rng() * 1.5 : 3 + rng() * 3)
+  }
+  return { yaw: 0, pitch: 0 }
+}
+
+/**
+ * The looks at t (added into `out`): each span in time order takes over
+ * from the look before it as it blends in (from `from + lag`, over 0.3 s, a
+ * dart 0.2 s) and hands back as it blends out (over 0.4 s after `to`), so a
+ * look is continuous, closed-form in t, and returns to the front after the
+ * last span.
+ */
+function looksInto(track: ActingTrack, t: number, ctx: ActingCtx | undefined, out: ActState): boolean {
+  const looks = track.looks ?? []
+  if (!ctx || looks.length === 0) return false
+  const order = looks.map((l, i) => ({ l, i })).sort((a, b) => a.l.from + a.l.lag - (b.l.from + b.l.lag))
+  let yaw = 0
+  let pitch = 0
+  let on = false
+  for (const { l, i } of order) {
+    const s = l.from + l.lag
+    if (t < s || t > l.to + LOOK_OUT) continue
+    const target = lookTarget(l, ctx)
+    if (!target) continue
+    const twist = Math.max(0, l.twist ?? 0)
+    const a = lookAngles(ctx, target, twist)
+    // A bigger turn takes longer (the head never swings more than ~8° a frame), a seated twist past the clamp too.
+    const turn = Math.hypot(a.yaw - yaw, a.pitch - pitch)
+    // A smoothstep peaks at 1.5× its mean pace: over TURN_PACE rad/s it holds ~8° a frame at 24 fps.
+    const blend = Math.max(LOOK_IN[0] + (LOOK_IN[1] - LOOK_IN[0]) * Math.min(1, turn / LOOK_YAW), turn / TURN_PACE) * (l.style === 'dart' ? LOOK_DART : 1)
+    const o = smoothstep((t - s) / blend) * (1 - smoothstep((t - l.to) / LOOK_OUT))
+    if (o <= 0) continue
+    const g = glanceAt(track, i, l, t, a.yaw)
+    const ty = clampYaw(a.yaw + g.yaw, LOOK_YAW + twist)
+    const tp = Math.min(LOOK_PITCH, Math.max(-LOOK_PITCH, a.pitch + g.pitch))
+    yaw += (ty - yaw) * o
+    pitch += (tp - pitch) * o
+    on = true
+  }
+  if (!on) return false
+  // Up to the clamp spread over chest, neck and head; a twist past it all on the chest.
+  const base = Math.max(-LOOK_YAW, Math.min(LOOK_YAW, yaw))
+  addV(out.spine, { x: pitch * SPREAD.spine, y: base * SPREAD.spine + (yaw - base), z: 0 })
+  addV(out.neck, { x: pitch * SPREAD.neck, y: base * SPREAD.neck, z: 0 })
+  addV(out.head, { x: pitch * SPREAD.head, y: base * SPREAD.head, z: 0 })
+  return true
+}
+
+/* ------------------------------- gestures ------------------------------- */
+
+/** A gesture fades in and out over this inside its span (s): long enough that a raised arm comes down at under 8 cm a frame. */
+export const GESTURE_FADE = 0.6
+
+/** The gesture at t: the latest-starting span that's on, its clip time running from `at`, its weight faded at both ends. */
+export function gestureAt(track: ActingTrack, t: number): ActState['gesture'] {
+  let best: { from: number; g: NonNullable<ActState['gesture']> } | undefined
+  for (const g of track.gestures ?? []) {
+    if (t < g.from || t > g.to) continue
+    const w = g.weight * smoothstep((t - g.from) / GESTURE_FADE) * smoothstep((g.to - t) / GESTURE_FADE)
+    if (w <= 0 || (best && best.from > g.from)) continue
+    best = { from: g.from, g: { id: g.id, t: g.at + (t - g.from), ...(g.mirror ? { mirror: true } : {}), w, mask: g.mask } }
+  }
+  return best?.g
+}
+
+/* -------------------------------- reaches ------------------------------- */
+
+/** The elbow leads a reaching hand by this (s). */
+export const ELBOW_LEAD = 0.06
+
+/** A reach span's weight at t: up over `in` from `from`, down over `out` to `to`. */
+function reachWeight(r: NonNullable<ActingTrack['reaches']>[number], t: number): number {
+  if (t < r.from || t > r.to) return 0
+  const up = r.in > 0 ? smoothstep((t - r.from) / r.in) : 1
+  const down = r.out > 0 ? 1 - smoothstep((t - (r.to - r.out)) / r.out) : 1
+  return up * down
+}
+
+/** Where a reach lands (world): a point on a person's base pose, or a prop's grip. */
+function reachTarget(r: NonNullable<ActingTrack['reaches']>[number], ctx: ActingCtx): V3 | undefined {
+  const who = ctx.base.get(r.target.entityId)
+  if (who) return reachPoint(who.state, who.dims, r.target.point, who.scale)
+  const prop = ctx.props?.get(r.target.entityId)
+  return prop ? gripOf(prop.state, prop.scale) : undefined
+}
+
+/** A world point in the performer's own frame (entity-local metres, `toWorld` turned back). */
+function toLocal(ctx: ActingCtx, p: V3): V3 {
+  const s = ctx.scale ?? 1
+  const h = ctx.self.heading
+  const dx = p.x - ctx.self.position.x
+  const dz = p.z - ctx.self.position.z
+  return { x: (dx * Math.cos(h) - dz * Math.sin(h)) / s, y: (p.y - ctx.self.position.y) / s, z: (dx * Math.sin(h) + dz * Math.cos(h)) / s }
+}
+
+/**
+ * The reaching hands at t (into `out`): per hand the span weighing most (the
+ * later one on a tie, so the next reach's elbow lead never cuts the one
+ * still easing out), its target entity-local, the elbow's weight ahead.
+ */
+function reachesInto(track: ActingTrack, t: number, ctx: ActingCtx | undefined, out: ActState): boolean {
+  if (!ctx || !track.reaches?.length) return false
+  const best: Partial<Record<'L' | 'R', { from: number; v: { target: V3; w: number; we: number } }>> = {}
+  for (const r of track.reaches) {
+    const w = reachWeight(r, t)
+    const we = Math.max(w, reachWeight(r, t + ELBOW_LEAD))
+    if (w <= 0 && we <= 0) continue
+    const prev = best[r.hand]
+    if (prev && (prev.v.w > w || (prev.v.w === w && prev.from > r.from))) continue
+    const target = reachTarget(r, ctx)
+    if (!target) continue
+    best[r.hand] = { from: r.from, v: { target: toLocal(ctx, target), w, we } }
+  }
+  const reach: NonNullable<ActState['reach']> = {}
+  if (best.L) reach.L = best.L.v
+  if (best.R) reach.R = best.R.v
+  if (!reach.L && !reach.R) return false
+  out.reach = reach
+  return true
+}
+
+/** A performer's acting at take time t, or undefined when no layer is on. */
+export function actingAt(track: ActingTrack, t: number, ctx: ActingCtx | undefined): ActState | undefined {
+  const out = zeroAct()
+  const gesture = gestureAt(track, t)
+  if (gesture) out.gesture = gesture
+  const on = [postureInto(track, t, out), beatsInto(track, t, out), looksInto(track, t, ctx, out), !!gesture, reachesInto(track, t, ctx, out)].some(Boolean)
+  return on ? out : undefined
+}
+
+/* -------------------------------- schema -------------------------------- */
+
+const EMOTION_IDS: ReadonlySet<string> = new Set(['neutral', 'calm', 'tender', 'happy', 'excited', 'weary', 'sad', 'anxious', 'surprised', 'frustrated', 'angry', 'defiant'])
+const num = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v)
+const str = (v: unknown): v is string => typeof v === 'string' && v.length > 0
+const obj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
+const vec = (v: unknown): boolean => obj(v) && num(v.x) && num(v.y) && num(v.z)
+
+const VALID: { [K in keyof Omit<ActingTrack, 'seed'>]-?: (e: Record<string, unknown>) => boolean } = {
+  posture: (e) => num(e.from) && num(e.to) && EMOTION_IDS.has(e.emotion as string) && num(e.weight),
+  gestures: (e) => str(e.id) && num(e.at) && num(e.from) && num(e.to) && num(e.weight) && ['upper', 'arms', 'head'].includes(e.mask as string) && (e.mirror === undefined || typeof e.mirror === 'boolean'),
+  beats: (e) => num(e.t) && ['nod', 'shake', 'tilt', 'emphasis', 'breath', 'sigh'].includes(e.kind as string) && num(e.count) && ['quick', 'normal', 'slow'].includes(e.speed as string) && num(e.size),
+  looks: (e) => num(e.from) && num(e.to) && num(e.lag) && obj(e.target) && (str(e.target.entityId) || vec(e.target.point)) && (e.style === undefined || ['hold', 'avert', 'dart'].includes(e.style as string)) && (e.twist === undefined || num(e.twist)),
+  reaches: (e) => num(e.from) && num(e.to) && (e.hand === 'L' || e.hand === 'R') && num(e.in) && num(e.out) && obj(e.target) && str(e.target.entityId) && ['shoulderL', 'shoulderR', 'handL', 'handR', 'back', 'grip', 'mouth'].includes(e.target.point as string)
+}
+
+/** Drop a loaded document's malformed acting (a track's whole field when it isn't one, else each malformed entry); never throws. */
+export function sanitizeActing(scene: { blocking?: unknown }): void {
+  const takes = Array.isArray(scene.blocking) ? scene.blocking : []
+  for (const take of takes) {
+    const tracks = obj(take) && Array.isArray(take.tracks) ? take.tracks : []
+    for (const tr of tracks) {
+      if (!obj(tr) || tr.acting === undefined) continue
+      const a = tr.acting
+      if (!obj(a) || !num(a.seed)) {
+        delete tr.acting
+        continue
+      }
+      for (const key of Object.keys(VALID) as (keyof typeof VALID)[]) {
+        if (a[key] === undefined) continue
+        a[key] = Array.isArray(a[key]) ? (a[key] as unknown[]).filter((e) => obj(e) && VALID[key](e)) : []
+      }
+    }
+  }
+}

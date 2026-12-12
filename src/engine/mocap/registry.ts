@@ -11,6 +11,7 @@
 
 import { assetSpec } from '../assets'
 import type { PersonDims } from '../skeleton'
+import { builtRig, clampBuild } from './build'
 import { fitMocapRig, type MocapRig, type MocapSource } from './rig'
 
 /** The bots and the studio mannequin each stands in as. */
@@ -90,12 +91,18 @@ export function mocapStandIn(assetId: string): string {
   return IDS.has(assetId) && !RIGS.has(assetId) ? MOCAP_STAND_IN[assetId]! : assetId
 }
 
-/** A loaded bot's dims (height ×0.8..1.2; build doesn't apply to a skinned body), else undefined. */
+/**
+ * A loaded bot's dims (height ×0.8..1.2), else undefined. Fork
+ * (natural-motion): build ×0.8..1.3 widens the body (`bodyW`, `shoulderX`,
+ * `hipX` and the rig's proxies, `build.ts`); build 1 is bit-identical to none.
+ */
 export function mocapDims(assetId: string, params?: Record<string, number | string>): PersonDims | undefined {
-  const rig = RIGS.get(assetId)
-  if (!rig) return undefined
+  const base = RIGS.get(assetId)
+  if (!base) return undefined
   const h = params?.height
   const k = Math.min(1.2, Math.max(0.8, typeof h === 'number' ? h : 1))
+  const w = clampBuild(params?.build)
+  const rig = builtRig(base, w)
   const d = rig.dims
   return {
     H: d.H * k,
@@ -103,15 +110,15 @@ export function mocapDims(assetId: string, params?: Record<string, number | stri
     legLen: d.legLen * k,
     headR: d.headR * k,
     torsoLen: d.torsoLen * k,
-    bodyW: d.bodyW * k,
-    shoulderX: d.shoulderX * k,
-    hipX: d.hipX * k,
+    bodyW: d.bodyW * k * w,
+    shoulderX: d.shoulderX * k * w,
+    hipX: d.hipX * k * w,
     shoulderY: d.shoulderY * k,
     upperArmLen: d.upperArmLen * k,
     lowerArmLen: d.lowerArmLen * k,
     upperLegLen: d.upperLegLen * k,
     lowerLegLen: d.lowerLegLen * k,
     baseLean: 0,
-    mocap: { rig, k }
+    mocap: w === 1 ? { rig, k } : { rig, k, w }
   }
 }

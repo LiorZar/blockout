@@ -12,7 +12,8 @@
  *   bot) on top of the marks' line, so marks laid along the clip's own
  *   travel play it exactly and a moved mark spreads the difference.
  * - A held clip mark holds its pose; so do the times before the first and
- *   after the last mark.
+ *   after the last mark. Fork (natural-motion): a living one (`live`) keeps
+ *   its clip's clock running there instead.
  * - A posed leg (both marks `posedMove`) between different clips, or from a
  *   clip to no clip, crossfades over the leg. A travel leg (a walk to the
  *   next clip) blends the clip in over its last `BLEND` seconds, or out over
@@ -63,6 +64,12 @@ export interface TrackPoint {
 
 const ref = (c: MarkClip): { id: string; t: number; mirror?: boolean; seat?: number } => ({ id: c.id, t: c.at, ...(c.mirror ? { mirror: true } : {}), ...(c.seat !== undefined ? { seat: c.seat } : {}) })
 
+/** Fork (natural-motion): a mark's clip at time t: a living hold's clock runs (`at + (t − time)`), any other holds `at`. */
+const live = (m: ActorMark, t: number): { id: string; t: number; mirror?: boolean; seat?: number } => {
+  const r = ref(m.clip!)
+  return m.clip!.live ? { ...r, t: m.clip!.at + (t - m.time) } : r
+}
+
 /** Two marks of one clip run: the same clip and mirror, its time going forward. */
 const sameClip = (a: MarkClip | undefined, b: MarkClip | undefined): a is MarkClip => !!a && !!b && a.id === b.id && !!a.mirror === !!b.mirror && b.at >= a.at
 
@@ -73,10 +80,12 @@ const sameClip = (a: MarkClip | undefined, b: MarkClip | undefined): a is MarkCl
  */
 function runTime(a: MarkClip, b: MarkClip, p: TrackPoint, u: number, entity?: Entity): number {
   const clip = mocapClip(a.id)
+  // Fork (natural-motion): a run from a living hold starts where its running clock left the mark.
+  const a0 = a.live && p.leg ? a.at + (p.leg.departTime - p.leg.from.time) : a.at
   const m = entity && clip?.inPlace ? personDims(entity.assetId, entity.params).mocap : undefined
   const warp = m && clip ? clipWarp(m, clip, entity!.assetId) : null
-  if (!warp || !clip) return lerp(a.at, b.at, p.legProgress)
-  return gaitClipTime(clip, warp, lerp(clipDistance(clip, warp, a.at), clipDistance(clip, warp, b.at), u), 0)
+  if (!warp || !clip) return lerp(a0, b.at, p.legProgress)
+  return gaitClipTime(clip, warp, lerp(clipDistance(clip, warp, a0), clipDistance(clip, warp, b.at), u), 0)
 }
 
 /**
@@ -86,36 +95,81 @@ function runTime(a: MarkClip, b: MarkClip, p: TrackPoint, u: number, entity?: En
  */
 export function clipStateAt(p: TrackPoint, t: number, u: number, entity?: Entity, legs?: readonly TrackLeg[]): ClipState | undefined {
   const leg = p.leg
-  if (!leg) return p.atMark?.clip ? ref(p.atMark.clip) : undefined
+  if (!leg) return p.atMark?.clip ? live(p.atMark, t) : undefined
   const { from, to } = leg
   if (!from.clip && !to.clip) return undefined
   // Fork (qa-fixes): the feet step over root travel the clips don't make.
   const step = legs && entity ? stepAt(stepLegs(legs, entity).get(leg), p, u, entity.transform.scale) : undefined
   if (sameClip(from.clip, to.clip)) return { ...ref(from.clip), t: runTime(from.clip, to.clip!, p, u, entity), ...(step ? { step } : {}) }
   if (from.posedMove && to.posedMove) {
-    if (to.clip) return { ...ref(to.clip), w: u, ...(from.clip ? { from: ref(from.clip) } : {}), ...(step ? { step } : {}) }
-    return { ...ref(from.clip!), w: 1 - u }
+    if (to.clip) return { ...live(to, t), w: u, ...(from.clip ? { from: live(from, t) } : {}), ...(step ? { step } : {}) }
+    return { ...live(from, t), w: 1 - u }
   }
   const span = Math.min(BLEND, leg.arriveTime - leg.departTime)
   if (span <= 0) return undefined
-  if (to.clip && leg.arriveTime - t < span) return { ...ref(to.clip), w: smoothstep(1 - (leg.arriveTime - t) / span) }
-  if (from.clip && t - leg.departTime < span) return { ...ref(from.clip), w: 1 - smoothstep((t - leg.departTime) / span) }
+  if (to.clip && leg.arriveTime - t < span) return { ...live(to, t), w: smoothstep(1 - (leg.arriveTime - t) / span) }
+  if (from.clip && t - leg.departTime < span) return { ...live(from, t), w: 1 - smoothstep((t - leg.departTime) / span) }
   return undefined
 }
+
+/**
+ * Fork (natural-motion): a living root-motion clip's root at clip time t
+ * from its root at clip time 0 (world metres, turned to the heading): a
+ * living clip carries it wherever it shows, so a swaying idle's feet stay
+ * planted while its hips sway (a run's spread of its root difference would
+ * slide them).
+ */
+function liveOffset(entity: Entity, id: string, t: number, mirror: boolean, heading: number, w = 1): V3 {
+  const clip = mocapClip(id)
+  const m = clip && !clip.inPlace ? personDims(entity.assetId, entity.params).mocap : undefined
+  if (!clip || !m || w === 0) return { x: 0, y: 0, z: 0 }
+  const k = clipScale(m, clip.hipH) * entity.transform.scale * w
+  const r = clipRoot(clip, t, mirror)
+  const r0 = clipRoot(clip, 0, mirror)
+  return toWorld({ x: (r.x - r0.x) * k, y: 0, z: (r.z - r0.z) * k }, { x: 0, y: 0, z: 0 }, heading, 1)
+}
+
+const addXZ = (a: V3, b: V3): V3 => ({ x: a.x + b.x, y: a.y, z: a.z + b.z })
 
 /**
  * Where a performer stands on a clip leg: the root travel of a root-motion
  * clip on a same-clip leg, and the floor line on any posed leg touching a
  * clip mark. `position` is the evaluator's (on the marks' path); returns it
- * unchanged elsewhere.
+ * unchanged elsewhere. Fork (natural-motion): a living clip (`st`, the
+ * state at t) adds its root offset (`liveOffset`), weighed by how much it
+ * shows.
  */
-export function clipPosition(entity: Entity, p: TrackPoint, u: number, heading: number, position: V3): V3 {
+export function clipPosition(entity: Entity, p: TrackPoint, u: number, heading: number, position: V3, st?: ClipState): V3 {
   const leg = p.leg
-  if (!leg || !(leg.from.clip || leg.to.clip) || !(leg.from.posedMove && leg.to.posedMove)) return position
+  if (!leg) {
+    const c = p.atMark?.clip
+    return c?.live && st ? addXZ(position, liveOffset(entity, c.id, st.t, !!c.mirror, heading)) : position
+  }
+  if (!(leg.from.clip || leg.to.clip)) return position
+  const liveFrom = !!leg.from.clip?.live
+  const liveTo = !!leg.to.clip?.live
+  if (!(leg.from.posedMove && leg.to.posedMove)) {
+    // A travel leg blending a living clip in or out.
+    if (!st || !(liveFrom || liveTo)) return position
+    const showing = (liveTo && st.id === leg.to.clip!.id) || (liveFrom && st.id === leg.from.clip!.id)
+    return showing ? addXZ(position, liveOffset(entity, st.id, st.t, !!st.mirror, heading, st.w ?? 1)) : position
+  }
   const { from, to } = leg
   const body = { assetId: entity.assetId, params: entity.params, scale: entity.transform.scale }
   const floor = (m: ActorMark): number => (m.clip ? m.position.y : m.position.y + bodyLowY(body, m.joints))
   let out: V3 = { ...position, y: lerp(floor(from), floor(to), sameClip(from.clip, to.clip) ? p.legProgress : u) }
+  // Fork (natural-motion): living clips show their own root offset instead of a run's spread of it.
+  if (st && (liveFrom || liveTo)) {
+    const w = st.w ?? 1
+    const toId = leg.to.clip?.id
+    const fromId = leg.from.clip?.id
+    if (sameClip(from.clip, to.clip)) return addXZ(out, liveOffset(entity, st.id, st.t, !!st.mirror, heading))
+    const toOff = liveTo && st.id === toId ? liveOffset(entity, st.id, st.t, !!st.mirror, heading, w) : { x: 0, y: 0, z: 0 }
+    const fromSt = st.from ?? (st.id === fromId ? st : undefined)
+    const fromW = st.from ? 1 - w : st.id === fromId ? w : 0
+    const fromOff = liveFrom && fromSt ? liveOffset(entity, fromSt.id, fromSt.t, !!fromSt.mirror, heading, fromW) : { x: 0, y: 0, z: 0 }
+    return addXZ(addXZ(out, toOff), fromOff)
+  }
   if (sameClip(from.clip, to.clip)) {
     const clip = mocapClip(from.clip.id)
     const m = personDims(entity.assetId, entity.params).mocap
@@ -263,7 +317,8 @@ function stepLegs(legs: readonly TrackLeg[], entity: Entity): Map<TrackLeg, Step
       continue
     }
     let dr: XZ = { x: 0, z: 0 }
-    if (!cross && !ca.inPlace) {
+    // Fork (natural-motion): a living run shows its clip's root offset on top of the marks (`clipPosition`): only the marks' travel is stepped.
+    if (!cross && !ca.inPlace && !from.clip.live) {
       const k = clipScale(m, ca.hipH) * scale
       const a = clipRoot(ca, from.clip.at, !!from.clip.mirror)
       const b = clipRoot(ca, to.clip.at, !!from.clip.mirror)
@@ -350,6 +405,8 @@ export function sanitizeClipMarks(scene: Scene): void {
           if (c.seat !== undefined && !(typeof c.seat === 'number' && c.seat > 0 && c.seat < 5)) delete c.seat
           // Fork (set-routines): the motion a run stands for is a preset id.
           if (c.as !== undefined && (typeof c.as !== 'string' || !c.as)) delete c.as
+          // Fork (natural-motion): a living hold is a flag.
+          if (c.live !== undefined && typeof c.live !== 'boolean') delete c.live
         }
       }
 }

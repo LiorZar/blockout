@@ -173,7 +173,10 @@ describe('mocap body: FK', () => {
     const a = poseEffectors(personDims(MALE), { elbowR: 0.7, kneeL: 0.4 })
     const b = poseEffectors(personDims(MALE, { height: 1.1 }), { elbowR: 0.7, kneeL: 0.4 })
     for (const e of ['handR', 'footL', 'head', 'chest'] as const) expect(dist(b[e], { x: a[e].x * 1.1, y: a[e].y * 1.1, z: a[e].z * 1.1 })).toBeLessThan(1e-12)
-    expect(personDims(MALE, { build: 1.3 })).toEqual(personDims(MALE))
+    // Fork (natural-motion): build widens a bot (mocap-build.test.ts) and changes no length.
+    const w = personDims(MALE, { build: 1.3 })
+    const d = personDims(MALE)
+    for (const key of ['H', 's', 'legLen', 'headR', 'torsoLen', 'shoulderY', 'upperArmLen', 'lowerArmLen', 'upperLegLen', 'lowerLegLen'] as const) expect(w[key]).toBe(d[key])
   })
 })
 

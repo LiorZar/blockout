@@ -1,4 +1,4 @@
-// Modified for cross-platform Windows support and the fork's MCP tools (incl. shot words, Fight Director, held weapons, mocap bots, their clips and their fights, routines on the set, car chases on an open road, curved mark paths) in 2026; see MODIFICATIONS.md.
+// Modified for cross-platform Windows support and the fork's MCP tools (incl. shot words, Fight Director, held weapons, mocap bots, their clips and their fights, routines on the set, car chases on an open road, curved mark paths, the Drama Director) in 2026; see MODIFICATIONS.md.
 /**
  * Renderer side of the agent control server (see src/main/control.ts and
  * mcp/blockout-mcp.mjs). External agents — Claude Code, Codex, Hermes, any
@@ -43,7 +43,10 @@ import type { ShotAngle, ShotSide, ShotSpec } from '@engine/shot'
 import { MOVE_ALIASES, SHOT_MOVES, STRIKE_IDS, listFightMoves, listShotMoves } from '@engine/fight/moves'
 import { defaultTarget, formatFightScript, parseFightScript, randomFightScript } from '@engine/fight/script'
 import type { FightSolution } from '@engine/fight/solve'
-import type { FightBeat, FightDoc, FightOutcome } from '@engine/types'
+import type { DramaScript, FightBeat, FightDoc, FightOutcome } from '@engine/types'
+import { DRAMA_VERBS, validateScript } from '@engine/drama/script'
+import { checkMotionSteps } from '@engine/drama/check'
+import { dramaMetricsAsync, dramaResult } from '../drama-store'
 
 type Params = Record<string, unknown>
 type ControlResult = { ok: boolean; data?: unknown; error?: string }
@@ -233,6 +236,13 @@ function fightLabels(scene: Scene, ids: string[]): [string, string] {
   const name = (id: string | undefined, fallback: string): string =>
     scene.entities.find((e) => e.id === id)?.label?.text || fallback
   return [name(ids[0], 'A'), name(ids[1], 'B')]
+}
+
+/** Fork (natural-motion): a drama tool's `script`, checked (every error names its field). */
+function dramaScriptParam(params: Params, tool: string): DramaScript {
+  const { script, errors } = validateScript(params.script)
+  if (!script) throw new Error(`${tool}: script: ${errors.join('; ')}`)
+  return script
 }
 
 /** stage_fight `weapons`: [A's, B's] weapon assetId or null. */
@@ -460,6 +470,8 @@ function summary(): unknown {
           environment: environmentSummary(scene),
           entities: scene.entities.map((e) => entitySummary(e, take, heldAt.get(e.id))),
           fights: (scene.fights ?? []).map((f) => ({ id: f.id, name: f.name, fighterIds: f.fighterIds, beats: f.beats.length })),
+          // Fork (natural-motion): staged dramas.
+          dramas: (scene.dramas ?? []).map((d) => ({ id: d.id, name: d.name, cast: d.cast.map((c) => c.who), lines: d.lines.length, shotIds: d.shotIds })),
           scans: (scene.scans ?? []).map((sc) => ({
             id: sc.id,
             name: sc.name,
@@ -577,6 +589,11 @@ function involvesBots(action: string, params: Params): boolean {
   else if (action === 'update_fight') ids = (scene?.fights?.find((f) => f.id === params.fightId)?.fighterIds ?? []).map(assetOf)
   else if (action === 'spawn_sequence' || action === 'spawn_choreography') ids = list('bodies')
   else if (action === 'choreograph_entities' || action === 'apply_motion') ids = list('entityIds').map(assetOf)
+  // Fork (natural-motion): a drama's cast.
+  else if (action === 'stage_drama' || action === 'update_drama') {
+    const cast = (params.script as { cast?: unknown } | undefined)?.cast
+    ids = Array.isArray(cast) ? cast.map((c) => (c as { assetId?: unknown })?.assetId).filter((v): v is string => typeof v === 'string') : []
+  }
   return ids.some(isMocapAsset)
 }
 
@@ -885,6 +902,62 @@ async function execute(action: string, params: Params): Promise<unknown> {
       requireDoc()
       s.deleteFight(str(params, 'fightId') ?? '')
       return { deleted: true }
+    }
+
+    // Fork (natural-motion): the Drama Director.
+    case 'stage_drama': {
+      requireDoc()
+      // The motion check runs in slices after the staging, so the app keeps drawing.
+      const r = s.stageDrama({ script: dramaScriptParam(params, 'stage_drama'), check: false })
+      const sc = useStore.getState().scene()!
+      r.report.metrics = await dramaMetricsAsync(sc, sc.dramas!.find((d) => d.id === r.dramaId)!)
+      return r
+    }
+
+    case 'update_drama': {
+      requireDoc()
+      const id = str(params, 'dramaId')
+      if (!id) throw new Error('update_drama: dramaId is required (get_state lists the dramas).')
+      const r = s.updateDrama(id, dramaScriptParam(params, 'update_drama'), false)
+      const sc = useStore.getState().scene()!
+      r.report.metrics = await dramaMetricsAsync(sc, sc.dramas!.find((d) => d.id === id)!)
+      return r
+    }
+
+    case 'get_drama': {
+      requireDoc()
+      return await dramaResult(s.scene()!, str(params, 'dramaId') ?? '')
+    }
+
+    case 'delete_drama': {
+      requireDoc()
+      const id = str(params, 'dramaId') ?? ''
+      if (!s.scene()?.dramas?.some((d) => d.id === id)) throw new Error(`delete_drama: no drama "${id}": get_state lists the scene's dramas.`)
+      s.deleteDrama(id)
+      return { deleted: true }
+    }
+
+    case 'list_drama_verbs':
+      return DRAMA_VERBS
+
+    case 'check_motion': {
+      requireDoc()
+      const scene = s.scene()!
+      const dramaId = str(params, 'dramaId')
+      if (dramaId) {
+        const doc = scene.dramas?.find((d) => d.id === dramaId)
+        if (!doc) throw new Error(`check_motion: no drama "${dramaId}" in this scene.`)
+        return await dramaMetricsAsync(scene, doc)
+      }
+      const shotId = str(params, 'shotId') ?? s.shotId
+      const shot = scene.shots.find((x) => x.id === shotId) ?? scene.drafts?.find((x) => x.id === shotId)
+      if (!shot) throw new Error(`check_motion: no shot "${String(shotId)}" in this scene.`)
+      const steps = checkMotionSteps(scene, shot, [], shot.fps)
+      for (let n = 1; ; n++) {
+        const r = steps.next()
+        if (r.done) return [r.value]
+        if (n % 6 === 0) await new Promise<void>((resolve) => setTimeout(resolve, 0))
+      }
     }
 
     case 'frame_shot': {

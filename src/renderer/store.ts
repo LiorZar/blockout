@@ -1,4 +1,4 @@
-// Modified in this fork (2026): shot words, Fight Director, held-weapon actions, clear camera views, routine bodies, mocap clip runs and mocap fights (solve cache, staging busy state), routines on the set, a car chase on its open road, mark curve handles; see MODIFICATIONS.md.
+// Modified in this fork (2026): shot words, Fight Director, held-weapon actions, clear camera views, routine bodies, mocap clip runs and mocap fights (solve cache, staging busy state), routines on the set, a car chase on its open road, mark curve handles, the Drama Director (drama-store.ts); see MODIFICATIONS.md.
 /**
  * Application state (zustand). One store owns the document, selection,
  * playback, and undo. All document mutations flow through mutate(), which
@@ -32,6 +32,9 @@ import { ShotEvaluator } from '@engine/evaluate'
 import type { ShotSpec } from '@engine/shot'
 import { GUARD_DISTANCE, type FighterInput, type FightSolution } from '@engine/fight/solve'
 import { solveFightMemo } from '@engine/fight/solve-memo'
+import { deleteDramaIn, stageDramaIn, updateDramaIn, type StageDramaResult } from './drama-store'
+import type { DramaSolveOpts } from '@engine/drama/solve'
+import type { DramaScript } from '@engine/types'
 import { nextLabelColor } from '@engine/palette'
 import { handFor, holdError, putInHand, setDown, weaponSpec, weaponsInHand } from '@engine/weapons'
 import type { CoverageMode } from '@engine/fight/coverage'
@@ -214,6 +217,12 @@ interface BlockoutState {
   ): FightSolution['report']
   /** Forget a fight (its marks stay on the timeline). */
   deleteFight(fightId: string): void
+  /** Fork (natural-motion): stage a drama script as one performance, a shot per storyboard shot (one undo step; drama-store.ts). */
+  stageDrama(input: { script: DramaScript; opts?: DramaSolveOpts; check?: boolean }): StageDramaResult
+  /** Fork (natural-motion): re-solve a staged drama and rewrite its shots' takes (`check: false`: metrics left to dramaMetricsAsync). */
+  updateDrama(dramaId: string, script: DramaScript, check?: boolean): StageDramaResult
+  /** Fork (natural-motion): forget a drama (its marks stay). */
+  deleteDrama(dramaId: string): void
   /** Arm floor placement for a fight (the Choreographer's Stage fight). */
   armFightPlacement(input: Omit<StageFightInput, 'at'>): void
   /**
@@ -1496,6 +1505,18 @@ export const useStore = create<BlockoutState>((set, get) => ({
       if (patch.coverage && sh) writeCoverage(sc, sh, fight, sol.report, patch.coverage, cameraLineSide(sc, sh, fight))
     })
     return sol.report
+  },
+
+  stageDrama(input) {
+    return stageDramaIn({ scene: () => get().scene(), sceneId: get().sceneId, mutate: (l, fn) => get().mutate(l, fn) }, input)
+  },
+
+  updateDrama(dramaId, script, check) {
+    return updateDramaIn({ scene: () => get().scene(), sceneId: get().sceneId, mutate: (l, fn) => get().mutate(l, fn) }, dramaId, script, undefined, check)
+  },
+
+  deleteDrama(dramaId) {
+    deleteDramaIn({ scene: () => get().scene(), sceneId: get().sceneId, mutate: (l, fn) => get().mutate(l, fn) }, dramaId)
   },
 
   deleteFight(fightId) {

@@ -26,6 +26,8 @@ import { qeuler, qmul, qpow, qrot, qtoM3, vadd, vscale, vsub, type Quat } from '
 export interface MocapDims {
   rig: MocapRig
   k: number
+  /** Fork (natural-motion): the body build (0.8..1.3; absent = 1). `rig` is then already widened by it (`build.ts`). */
+  w?: number
 }
 
 /** The rig's local rotations (`skeleton.ts` `poseFrames` conventions). */

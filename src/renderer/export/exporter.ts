@@ -1,4 +1,4 @@
-// Modified for cross-platform Windows support, the fork's per-profile file-size cap, local-time export stamps, waiting for the mocap library, the viewport's look and its prompt's fight solves off the main thread, vehicle speed warnings in words in 2026; see MODIFICATIONS.md.
+// Modified for cross-platform Windows support, the fork's per-profile file-size cap, local-time export stamps, waiting for the mocap library, the viewport's look and its prompt's fight solves off the main thread, vehicle speed warnings in words, glide warnings (natural-motion) in 2026; see MODIFICATIONS.md.
 /**
  * The Deliver pipeline. Exports are deterministic: the timeline is stepped
  * at exactly the shot's fps and every frame is rendered from the same
@@ -220,13 +220,17 @@ function buildMetadata(scene: Scene, shot: Shot, profile: GeneratorProfile): str
           }))
       }
     }),
-    warnings: evaluator.warnings().map((w) => ({
-      subject: w.entityName,
-      issue: w.verdict.kind,
-      impliedSpeedMs: Math.round(w.verdict.impliedSpeed * 10) / 10,
-      suggestion: w.verdict.suggestion,
-      ...(w.message ? { message: w.message } : {}) // fork (street-kit): a vehicle's or a follow camera's warning in words
-    }))
+    warnings: [
+      ...evaluator.warnings().map((w) => ({
+        subject: w.entityName,
+        issue: w.verdict.kind,
+        impliedSpeedMs: Math.round(w.verdict.impliedSpeed * 10) / 10,
+        suggestion: w.verdict.suggestion,
+        ...(w.message ? { message: w.message } : {}) // fork (street-kit): a vehicle's or a follow camera's warning in words
+      })),
+      // Fork (natural-motion): a bot's root travelling under a clip that doesn't step it.
+      ...evaluator.glides().map((g) => ({ subject: g.entityName, issue: 'glide', metres: Math.round(g.metres * 100) / 100, from: g.from, to: g.to, message: g.message }))
+    ]
   }
   return JSON.stringify(meta, null, 2) + '\n'
 }

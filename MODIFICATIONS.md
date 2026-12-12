@@ -1703,6 +1703,64 @@ Changes in this fork (2026):
 
 - `CLAUDE.md` now sets the Colab-first agent rule (ask Lior whether to build/render locally or on Colab, defaulting to a kept-live Colab VM with images/videos returned) and documents the verified Colab L4 workflow (workload `D:\Git\Colab\workloads\blockout\project.json`, Electron `--ozone-platform=headless` + ANGLE NVIDIA Vulkan without Xvfb, pinned Playwright binary, and single-SSH artifact pull).
 
+- **Natural motion for drama** (2026-12-11; `docs/plans/2026-12-11-natural-motion-design.md`, plan
+  `docs/plans/2026-12-11-natural-motion.md`). Blockout stages a drama scene as one continuous performance from a
+  drama script (cast, tagged lines, a beat script, storyboard shots), with living bodies and an acting layer. Every
+  new behaviour comes from new optional fields only the Drama Director (or a user) writes; old documents evaluate
+  unchanged (a pinned digest of a legacy scene's states, `tests/unit/drama-living.test.ts`), except the glide
+  warning and the seat lift's soft band.
+  - Living holds: `MarkClip.live` (`src/engine/types.ts`) keeps a clip's clock running wherever the mark's clip
+    shows (`src/engine/mocap/clip-marks.ts` `clipStateAt`, `runTime`), and a living root-motion clip carries its
+    own root offset so its feet stay planted while its hips sway (`clipPosition`, footwork steps only the marks'
+    travel); malformed `live` is dropped (`sanitizeClipMarks`). `src/engine/evaluate.ts` passes the clip state to
+    `clipPosition`.
+  - Glide warnings (`src/engine/drama/glide.ts`, `ShotEvaluator.glides()`, base states only and nothing sampled
+    without clip marks): a bot's planted foot travelling over 5 cm under a clip that doesn't step it; listed in the export metadata (`src/renderer/export/exporter.ts`) and the
+    timeline's warning chips (`src/renderer/panels/Timeline.tsx`).
+  - Bot build: `params.build` 0.8–1.3 widens a mocap bot across its bones (`src/engine/mocap/build.ts` `builtRig`,
+    memoized; head, hands and feet keep their size): `mocapDims` (`src/engine/mocap/registry.ts`) widens `bodyW`,
+    `shoulderX`, `hipX` and hands out the widened rig (support points, capsules, torso loft, skin offsets),
+    `MocapDims.w` (`src/engine/mocap/fk.ts`), and the rendered skin inflates by the same rule
+    (`src/renderer/mocap/body.ts` `inflatedSkin`). Build 1 is the same rig object. `tests/unit/mocap-body.test.ts`'s
+    "build doesn't apply" line now checks that no length changes.
+  - The seat lift eases over ±2.5 cm around a seat top (`src/engine/mocap/seat.ts`), so hips rising off a seat
+    leave it without a kink.
+  - Blocking primitives (`src/engine/drama/blocking.ts`): living holds, drama-paced walks (1.1–1.5 m/s, 0.6 s ease
+    each end), stepped turns up to 60° and turn clips past it, sit-downs and rises over seat props, `livePhase`.
+  - The acting track `EntityTrack.acting` (`ActingTrack`, `ActState`, `ClipState.act`; `src/engine/drama/acting.ts`,
+    `apply.ts`, `src/engine/mocap/act-pose.ts`, `reach.ts`; the evaluator's `applyActing` after `applyHolds`;
+    `mocapClipPose` ends with `actPose`): posture spans from emotion presets, head beats (nods, shakes, tilts,
+    emphasis, breaths, sighs), looks (clamped ±70° yaw / ±35° pitch, spread 20/30/50 % over chest, neck and head, a
+    seated `twist` past the clamp on the chest, seeded glance-aways), masked gesture clips (`upper`, `arms`, `head`),
+    and two-bone arm reaches (a shoulder, a hand, the back, a prop's grip, the mouth). Procedural bodies take them as
+    joint channels (`solveArmIK` for reaches). Malformed acting is dropped (`sanitizeActing`).
+  - Props in hand: `Entity.holds` / `EntityTrack.holds` (`HoldSpan`; `src/engine/drama/holds.ts`
+    `applyDramaHolds`, after the acting): a prop's grip rides its holder's palm inside a span.
+  - Emotions (`src/engine/drama/emotions.ts`): twelve presets (posture, tempo, idles, gaze, distance, reactions),
+    the screenplay tag lexicon, and a line's phrases, stresses and breaths timed by its letters.
+  - Drama scripts (`src/engine/drama/script.ts`; `Scene.dramas`, `DramaDoc`, `DramaScript` with an optional `set`):
+    validation and the beat grammar (`parseBeats`, `DRAMA_VERBS`); malformed dramas are dropped (`sanitizeDramas`).
+  - The Drama Director's solve (`src/engine/drama/solve.ts`, remembered by its inputs in `solve-memo.ts`): one
+    performance, a take per storyboard shot holding every mark shifted (so a cut lands on the same pose and foot
+    phase), automatic looks, gestures, stresses, reactions, body turns, the line-while-walking rule, touches after
+    lines, props taken, sipped and put down.
+  - The motion check (`src/engine/drama/check.ts` `checkMotion`): stillness, looks, one-frame pops, foot slide,
+    reach, walk pace and ramps, glides.
+  - Store and MCP: `stageDrama` / `updateDrama` / `deleteDrama` (`src/renderer/drama-store.ts`, delegated from
+    `src/renderer/store.ts`, one undo step each; `check: false` leaves the motion check to `dramaMetricsAsync`, which
+    runs it in 6-frame slices for the panel and the MCP tools, `checkMotionSteps`); MCP `stage_drama`, `update_drama`, `get_drama`, `delete_drama`,
+    `list_drama_verbs`, `check_motion` (`mcp/tools.json`, `src/renderer/control/handler.ts`; `get_state` lists
+    `dramas`; the drama tools wait for the Mixamo library and get the bot tools' timeout in `src/main/control.ts`).
+  - UI: the Choreographer's 🎭 Drama routine is the Drama Director panel (`src/renderer/panels/DramaDirector.tsx`,
+    `src/renderer/panels/Library.tsx`): import a drama script, edit its beats with live errors, Stage / Re-stage,
+    the report.
+  - The `stage-drama` skill (`.claude/skills/stage-drama/`) and its ebook adapter `scripts/drama-from-ebook.mjs`
+    (read-only on the ebook).
+  - Tests: `tests/unit/drama-*.test.ts` (fixtures `drama-fixture.ts`, `drama-kitchen.ts`; made-up clips on the
+    fixture skeleton), `tests/unit/mocap-build.test.ts`, `tests/unit/drama-motion-real.test.ts` (the test scene
+    `tests/fixtures/drama/dialogue-test.json` on the real library, skipped without it), `tests/unit/mcp-catalog.test.ts`
+    (the drama tools), `tests/e2e/drama-director.spec.ts` (`BLOCKOUT_E2E_MIXAMO` names a local library for the bots).
+
 A stable or commercial distribution remains gated on upstream/trademark
 permission, platform code signing/notarization, a final FFmpeg/H.264
 distribution review, and the ordinary complete third-party compliance review.

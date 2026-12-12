@@ -1,5 +1,6 @@
 /**
  * A mocap bot in the three.js scene (fork addition; see MODIFICATIONS.md).
+ * Fork (natural-motion): a bot's build widens its skin (`inflatedSkin`).
  *
  * The visual clones the library template (SkeletonUtils.clone) under a
  * wrapper that turns the file's centimetres facing +Z into the bot's metres
@@ -30,7 +31,8 @@ import { boneWorld, mocapPose, poseFramesOf, type MocapPose, type RigLocals } fr
 import { clipWarp, gaitClipId, gaitPose as gaitClipPose } from '@engine/mocap/gait-clips'
 import { plantCorrection, plantMoves, plantPose, plantSample, type PlantSample } from '@engine/mocap/plant-lock'
 import { qconj, qeuler, qmul, qrot, qslerp, vadd, type Quat } from '@engine/mocap/quat'
-import { BONE_INDEX, FRAME_BONE, MOCAP_BONES } from '@engine/mocap/rig'
+import { BONE_INDEX, FRAME_BONE, MOCAP_BONES, mixamoName, type MocapBone } from '@engine/mocap/rig'
+import { BUILD_AXIS, inflatePoint } from '@engine/mocap/build'
 import { swingGaitPose } from '@engine/mocap/swing-legs'
 import { personDims, type Bone } from '@engine/skeleton'
 import type { ClipState, GaitId } from '@engine/types'
@@ -54,6 +56,53 @@ const STILL_GAITS = new Set<GaitId>(['stand', 'gesture'])
 const TRAVEL_GAITS = new Set<GaitId>(['walk', 'jog', 'run'])
 
 const q = (o: THREE.Object3D): Quat => [o.quaternion.x, o.quaternion.y, o.quaternion.z, o.quaternion.w]
+
+/** Fork (natural-motion): each skin's geometry widened by a build, per build. */
+const INFLATED = new WeakMap<THREE.BufferGeometry, Map<number, THREE.BufferGeometry>>()
+
+/**
+ * Fork (natural-motion): a skin widened by build w, by the engine's rule
+ * (`build.ts`): each vertex moves away from its most weighted bone's axis
+ * (that bone's joint to the next down the chain, at bind), so the girth
+ * scales by w and the head, hands and feet keep their size. Remembered per
+ * geometry and build; the template's own geometry is never changed.
+ */
+function inflatedSkin(mesh: THREE.SkinnedMesh, w: number): THREE.BufferGeometry {
+  const src = mesh.geometry
+  let byW = INFLATED.get(src)
+  if (!byW) INFLATED.set(src, (byW = new Map()))
+  const known = byW.get(w)
+  if (known) return known
+  const geo = src.clone()
+  const pos = geo.getAttribute('position') as THREE.BufferAttribute
+  const idx = geo.getAttribute('skinIndex') as THREE.BufferAttribute
+  const wgt = geo.getAttribute('skinWeight') as THREE.BufferAttribute
+  const { bones, boneInverses } = mesh.skeleton
+  const at = boneInverses.map((inv) => new THREE.Vector3().setFromMatrixPosition(inv.clone().invert()))
+  const byName = new Map(bones.map((b, i) => [mixamoName(b.name), i]))
+  const axis = bones.map((b) => {
+    const to = BUILD_AXIS[mixamoName(b.name) as MocapBone]
+    const j = to ? byName.get(to) : undefined
+    return j === undefined ? null : j
+  })
+  const bind = mesh.bindMatrix
+  const unbind = mesh.bindMatrixInverse
+  const v = new THREE.Vector3()
+  for (let i = 0; i < pos.count; i++) {
+    let dom = 0
+    for (let k = 1; k < 4; k++) if (wgt.getComponent(i, k) > wgt.getComponent(i, dom)) dom = k
+    const b = idx.getComponent(i, dom)
+    const to = axis[b]
+    if (to === null || to === undefined) continue
+    v.fromBufferAttribute(pos, i).applyMatrix4(bind)
+    const p = inflatePoint(v, at[b]!, at[to]!, w)
+    v.set(p.x, p.y, p.z).applyMatrix4(unbind)
+    pos.setXYZ(i, v.x, v.y, v.z)
+  }
+  pos.needsUpdate = true
+  byW.set(w, geo)
+  return geo
+}
 
 /** Fork (fight-speed): per skin (geometry), each bone's reach: the furthest skin it moves from its joint, in the bone's own frame at bind; null when the weights don't sum to 1. */
 const REACH = new WeakMap<THREE.BufferGeometry, Float64Array | null>()
@@ -370,6 +419,8 @@ export function buildMocapPerson(
   model.traverse((o) => {
     const mesh = o as THREE.SkinnedMesh
     if (!mesh.isSkinnedMesh) return
+    // Fork (natural-motion): a bulky bot's skin.
+    if (m.w !== undefined && m.w !== 1) mesh.geometry = inflatedSkin(mesh, m.w)
     skinned.push(mesh)
     const color = /joint/i.test(mesh.name) ? JOINT : BODY
     mesh.material = new THREE.MeshPhongMaterial({ color, specular: 0x2c2c2c, shininess: 36 })

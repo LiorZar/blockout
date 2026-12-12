@@ -1,4 +1,4 @@
-// Modified in this fork (2026): the Choreographer's Fight routine is the Fight Director (kept across remounts); mannequin thumbs; Weapons group; Sequences fight hint; mocap bots and Choreographer / Sequences bodies, the open road thumb; see MODIFICATIONS.md.
+// Modified in this fork (2026): the Choreographer's Fight routine is the Fight Director (kept across remounts); mannequin thumbs; Weapons group; Sequences fight hint; mocap bots and Choreographer / Sequences bodies, the open road thumb, the Drama routine (the Drama Director, natural-motion); see MODIFICATIONS.md.
 /**
  * Stage-mode asset palette. Browse the built-in catalog grouped by category,
  * filter by name, and arm click-to-place (the Viewport does the drop).
@@ -20,6 +20,7 @@ import {
 import { useStore } from '../store'
 import { populateFromReference } from '../ai/populate'
 import { FightDirector } from './FightDirector'
+import { DramaDirector } from './DramaDirector'
 import { assetListed, bodySets, useMocapLoaded, type BodySetId } from '../mocap/library'
 
 interface PresetInfo {
@@ -240,8 +241,11 @@ const randomSeed = (): number => Math.floor(Math.random() * 1_000_000_000)
 /** Fork: the Fight routine opens the Fight Director instead of the upstream fight options. */
 const isFightDirector = (kind: ChoreoKind): boolean => kind === 'fight'
 
+/** Fork (natural-motion): the Choreographer's routines: the upstream kinds and the Drama Director. */
+type RoutineKind = ChoreoKind | 'drama'
+
 /** Fork: the routine picked last, so the Choreographer keeps it when the Library remounts (e.g. DELIVER → STAGE). */
-let lastKind: ChoreoKind = 'dance'
+let lastKind: RoutineKind = 'dance'
 
 /**
  * Choreographer: author a staged routine (dance number, paired fight, chase)
@@ -249,8 +253,9 @@ let lastKind: ChoreoKind = 'dance'
  * currently selected characters.
  */
 function Choreographer(): JSX.Element {
-  const [kind, setKindState] = useState<ChoreoKind>(lastKind)
-  const setKind = (k: ChoreoKind): void => {
+  const [routine, setKindState] = useState<RoutineKind>(lastKind)
+  const kind: ChoreoKind = routine === 'drama' ? 'dance' : routine
+  const setKind = (k: RoutineKind): void => {
     lastKind = k
     setKindState(k)
   }
@@ -309,11 +314,33 @@ function Choreographer(): JSX.Element {
     choreographSelected(spec())
   }
 
-  const KIND_LABELS: { id: ChoreoKind; label: string }[] = [
+  const KIND_LABELS: { id: RoutineKind; label: string }[] = [
     { id: 'dance', label: '💃 Dance number' },
     { id: 'fight', label: '🥋 Fight' },
-    { id: 'chase', label: '🏃 Chase' }
+    { id: 'chase', label: '🏃 Chase' },
+    // Fork (natural-motion): a dialogue scene staged as one performance.
+    { id: 'drama', label: '🎭 Drama' }
   ]
+
+  // Fork (natural-motion): the Drama routine is the Drama Director.
+  if (routine === 'drama') {
+    return (
+      <div className="panel-section">
+        <div className="panel-title">Choreographer</div>
+        <div className="field">
+          <label>Routine</label>
+          <select value={routine} onChange={(e) => setKind(e.target.value as RoutineKind)} data-testid="choreo-routine">
+            {KIND_LABELS.map((k) => (
+              <option key={k.id} value={k.id}>
+                {k.label}
+              </option>
+            ))}
+          </select>
+        </div>
+        <DramaDirector />
+      </div>
+    )
+  }
 
   // Fork: the Fight routine is the scripted, physics-solved Fight Director.
   if (isFightDirector(kind)) {
@@ -322,7 +349,7 @@ function Choreographer(): JSX.Element {
         <div className="panel-title">Choreographer</div>
         <div className="field">
           <label>Routine</label>
-          <select value={kind} onChange={(e) => setKind(e.target.value as ChoreoKind)}>
+          <select value={kind} onChange={(e) => setKind(e.target.value as RoutineKind)}>
             {KIND_LABELS.map((k) => (
               <option key={k.id} value={k.id}>
                 {k.label}
@@ -340,7 +367,7 @@ function Choreographer(): JSX.Element {
       <div className="panel-title">Choreographer</div>
       <div className="field">
         <label>Routine</label>
-        <select value={kind} onChange={(e) => setKind(e.target.value as ChoreoKind)}>
+        <select value={kind} onChange={(e) => setKind(e.target.value as RoutineKind)}>
           {KIND_LABELS.map((k) => (
             <option key={k.id} value={k.id}>
               {k.label}
