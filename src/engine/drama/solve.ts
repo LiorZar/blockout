@@ -528,7 +528,9 @@ export function solveDrama(doc: DramaDoc, scene: Scene, fps: number, opts: Drama
     const choice = chooseDramaClip([requested], fallback, p.acting.seed, `${requested}:${from}`)
     if (choice.fallback) report.did.push(`${p.who}: missing ${requested} at ${from.toFixed(2)} s; fallback ${choice.id ?? 'IK only'}`)
     if (!choice.id) return
-    p.acting.gestures.push({ id: choice.id, at: 0, from: r6(from), to: r6(to), rate: mocapClip(choice.id)!.duration / (to - from), weight: 0.45, mask: 'upper', keepHead: true, hand, ...(hand === 'L' ? { mirror: true } : {}) })
+    const span = to - from
+    const phase = speechPhase(choice.id, span, Math.min(0.5, span / 2), p.acting.seed ^ hashId(`${requested}:${from}`), hand)
+    p.acting.gestures.push({ id: choice.id, ...phase, from: r6(from), to: r6(to), rate: Math.min(1, mocapClip(choice.id)!.duration / span), weight: 0.45, mask: 'upper', keepHead: true, hand })
   }
   let beat = 0
   const problem = (message: string) => report.warnings.push({ beat, message })
@@ -884,9 +886,11 @@ export function solveDrama(doc: DramaDoc, scene: Scene, fps: number, opts: Drama
       report.did.push(`${p.who}: missing ${requested} at ${b.t.toFixed(2)} s; fallback procedural ${b.kind}`)
       return window.to
     }
-    const count = Math.max(1, Math.round(b.count))
+    // A captured shake is already the complete back-and-forth gesture.
+    // The procedural count describes its swings, not repeat takes.
+    const count = b.kind === 'shake' ? 1 : Math.max(1, Math.round(b.count))
     const span = (window.to - window.from) / count
-    for (let i = 0; i < count && window.from + i * span < T; i++) p.acting.gestures.push({ id: choice.id, at: 0, from: r6(window.from + i * span), to: r6(window.from + (i + 1) * span), rate: mocapClip(choice.id)!.duration / span, weight: 0.4 * b.size, mask: 'head', relative: true })
+    for (let i = 0; i < count && window.from + i * span < T; i++) p.acting.gestures.push({ id: choice.id, at: 0, from: r6(window.from + i * span), to: r6(window.from + (i + 1) * span), rate: mocapClip(choice.id)!.duration / span, weight: (b.kind === 'shake' ? 0.5 : 0.4) * b.size, mask: 'head', relative: true })
     return window.to
   }
 
@@ -899,13 +903,18 @@ export function solveDrama(doc: DramaDoc, scene: Scene, fps: number, opts: Drama
     const sp = poseAt(speaker, l.start)
     const addressee = (to ? perfs.get(to) : undefined) ?? [...listeners].sort((a, b) => dist(poseAt(a, l.start).pos, sp.pos) - dist(poseAt(b, l.start).pos, sp.pos))[0]
     const rng = mulberry32((doc.seed ^ hashId(l.id)) >>> 0)
+    const cueOrder = [...listeners].sort((a, b) => Number(b === addressee) - Number(a === addressee) || a.acting.seed - b.acting.seed || a.who.localeCompare(b.who))
+    const short = l.end - l.start < 1.8
+    const firstCue = mulberry32((cueOrder[0]?.acting.seed ?? 0) ^ hashId(l.id))()
+    const firstLag = (short ? 0.001 : 0.01) + firstCue * (short ? 0.004 : 0.04)
     for (const q of listeners) {
       const cue = mulberry32(q.acting.seed ^ hashId(l.id))
       const direct = q === addressee
-      // A short line needs its head turn to begin promptly at the voice cue;
-      // larger reactions keep their independently staggered timing below.
-      const short = l.end - l.start < 1.8
-      const lag = r6((short ? direct ? 0.001 : 0.006 : direct ? 0.01 : 0.07) + cue() * (short ? 0.004 : 0.04))
+      // Keep the addressee prompt, with visibly separate reactions from
+      // the other roles even when the line is shorter than two seconds.
+      const jitter = cue()
+      const rank = cueOrder.indexOf(q)
+      const lag = r6(firstLag + rank * 0.055 + (rank ? jitter * 0.004 : 0))
       for (const span of speaker.cast.presence ?? [{ from: l.start, to: l.end }]) {
         const from = Math.max(span.from, l.start)
         const to = Math.min(span.to, l.end)

@@ -1,7 +1,7 @@
 // Fork addition (2026): drama clip choices on invented poses only; see MODIFICATIONS.md.
 import { afterEach, beforeEach, expect, it } from 'vitest'
 import { solveDrama } from '@engine/drama/solve'
-import { clearMocapClips, registerMocapClip } from '@engine/mocap/clip'
+import { clearMocapClips, poseLocals, registerMocapClip } from '@engine/mocap/clip'
 import { clearMocapBodies } from '@engine/mocap/registry'
 import { createEntity, createProject, parseProject, serializeProject } from '@engine/schema'
 import type { DramaDoc } from '@engine/types'
@@ -12,13 +12,14 @@ import { sweep, syntheticClip } from './mocap-clip-fixture'
 import { checkMotion } from '@engine/drama/check'
 import { ShotEvaluator } from '@engine/evaluate'
 import { numberMarks, riseFrom, sitOn } from '@engine/drama/blocking'
-import { toWorld } from '@engine/skeleton'
+import { personDims, toWorld } from '@engine/skeleton'
 import { bodyLowY } from '@engine/floor'
 import { walkClipAt } from '@engine/drama/walk-clips'
 import { animationInput, botInput } from '@engine/mocap/inputs'
 import { finalSampler } from '@engine/mocap/final-pose'
 import type { EntityState } from '@engine/types'
 import { BONE_INDEX } from '@engine/mocap/rig'
+import { stanceDrift, supports } from '@engine/drama/stance'
 
 beforeEach(() => {
   registerFixtureBots()
@@ -121,6 +122,52 @@ it('plays prop takes below contact IK and preserves ownership-switch continuity'
     }
   }
   expect(checkMotion(result.scene, result.ev.shot, []).metrics.find((m) => m.id === 'reach')!.pass).toBe(true)
+})
+
+it('keeps a prop grip closed through open-finger gestures and eases it away after release', () => {
+  const fingers = { LeftHandIndex1: 1, RightHandIndex1: 1, LeftToe_End: 1, RightToe_End: 1 }
+  registerMocapClip('boxIdle', syntheticClip(MALE, [{}], { curl: fingers }))
+  for (const id of ['pickUpSmall', 'putDownSmall'])
+    registerMocapClip(id, syntheticClip(MALE, Array.from({ length: 31 }, () => ({ shoulderRX: -0.3 })), { curl: { LeftHandIndex1: 0, RightHandIndex1: 0 } }))
+  const result = performanceOf('Father take bread at 0.4\nFather put down bread at 3')
+  const id = result.entityIds.Father!
+  const hold = result.holds.get(result.entities.bread!.id)![0]!
+  const name = `${hold.hand === 'L' ? 'Left' : 'Right'}HandIndex1`
+  const other = `${hold.hand === 'L' ? 'Right' : 'Left'}HandIndex1`
+  const m = personDims(MALE, result.scene.entities.find((e) => e.id === id)!.params).mocap!
+  const curl = (t: number, finger = name) => {
+    const q = poseLocals(m, result.ev.finalPoseAt(id, t)!.pose!).get(finger)!
+    return 2 * Math.atan2(q[2], q[3])
+  }
+  for (const t of [hold.from, hold.from + 0.1, 2, hold.to - 1 / 24]) {
+    expect(curl(t)).toBeGreaterThan(0.8)
+    expect(Math.abs(curl(t, other))).toBeLessThan(0.1)
+    for (const side of ['Left', 'Right']) expect(curl(t, `${side}Toe_End`)).toBeCloseTo(0, 6)
+  }
+  expect(curl(hold.from - 0.2)).toBeCloseTo(0, 6)
+  expect(curl(hold.to + 0.2)).toBeCloseTo(0, 6)
+  for (const t of [hold.from, hold.to]) expect(Math.abs(curl(t - 1e-8) - curl(t + 1e-8))).toBeLessThan(1e-6)
+  expect(checkMotion(result.scene, result.ev.shot, []).metrics.find((m) => m.id === 'reach')!.pass).toBe(true)
+})
+
+it('plays the active part of a long prop take at native tempo through its contact window', () => {
+  const poses = Array.from({ length: 301 }, (_, f) => {
+    const u = Math.max(0, 1 - Math.abs(f - 150) / 30)
+    return { shoulderRX: -0.6 * u, elbowR: 0.5 * u, torsoX: 0.12 * u }
+  })
+  registerMocapClip('putDownSmall', syntheticClip(MALE, poses))
+  const result = performanceOf('Father take bread at 0.4\nFather put down bread at 3')
+  const id = result.entityIds.Father!
+  const layers = (t: number) => {
+    const state = result.ev.evaluateEntities(t).find((s) => s.entityId === id)!
+    const act = (state.acting ?? state.clip?.act)!
+    return act.layers ?? (act.gesture ? [act.gesture] : [])
+  }
+  const a = layers(3.4).find((g) => g.id === 'putDownSmall')!
+  const b = layers(3.4 + 1 / 24).find((g) => g.id === 'putDownSmall')!
+  expect(a.t).toBeGreaterThan(3.8)
+  expect(a.t).toBeLessThan(6.2)
+  expect(b.t - a.t).toBeLessThanOrEqual(1 / 24 + 1e-8)
 })
 
 it('keeps two masked nods visible under a priority look without moving the arms or exceeding the head gate', () => {
@@ -384,6 +431,36 @@ it('does not pull a settled idle back to a previous walking plant at full blend 
     expect(Math.hypot(a[key].x - b[key].x, a[key].y - b[key].y, a[key].z - b[key].z), key).toBeLessThan(1e-6)
 })
 
+it('lands the arriving weight-shift idle without sliding a foot during the last blend frames', () => {
+  loopClip('walk', 31, { hipLX: 0.3, hipRX: -0.3 })
+  registerMocapClip('idleWeight', syntheticClip(MALE, Array.from({ length: 61 }, (_, f) => ({ hipLZ: 0.2, hipRZ: 0.2, torsoZ: 0.02 * Math.sin(f / 10) })), { loop: true, grounded: true }))
+  const result = performanceOf('Son walk to 0, -2 at 0', { cast: [{ ...DOC.cast[2]!, start: { x: 0, z: 0, heading: 0 } }] }, emptySet())
+  const id = result.entityIds.Son!
+  const entity = result.scene.entities.find((e) => e.id === id)!
+  const marks = result.tracks.get(id)!.marks
+  const arrival = marks.find((m) => m.gait === 'walk')!
+  const idle = marks.find((m) => m.time > arrival.time && m.clip?.id === 'idleWeight')!
+  const feet = []
+  for (let f = Math.ceil((idle.time - 0.3) * 24); f <= Math.ceil((idle.time + 0.5) * 24); f++) {
+    const states = result.ev.evaluateEntities(f / 24)
+    const state = states.find((s) => s.entityId === id)!
+    feet.push(supports(state, result.ev.finalPoseAt(id, f / 24, states)!, personDims(entity.assetId, entity.params), entity.transform.scale, entity.assetId))
+  }
+  for (const side of ['L', 'R'] as const) expect(stanceDrift(feet.map((s) => s[side]), 24).worst).toBeLessThanOrEqual(0.015)
+})
+
+it('keeps both feet down when an arriving idle has the same stance as its base', () => {
+  registerMocapClip('idleWeight', syntheticClip(MALE, [{}, {}], { loop: true, grounded: true }))
+  const entity = createEntity(MALE, 'Standing', { x: 0, y: 0, z: 0 })
+  const state: EntityState = { entityId: entity.id, position: entity.transform.position, heading: 0, gait: 'stand', speed: 0, distanceTravelled: 0, dramaMotion: true }
+  const input = (t: number) => ({ ...animationInput(entity, state, t), drama: true, clip: { id: 'idleWeight', t, w: t * 4 } })
+  const at = { x: 0, z: 0, heading: 0 }
+  const pose = finalSampler(entity)(state, { ...input(0.125), plant: { rate: 96, k0: 0, k1: 12, at, memo: {}, mixed: true, still: true, sample: (k) => ({ input: input(k / 96), at, mixed: true, still: true }) } })
+  const feet = supports(state, pose, personDims(MALE), 1, MALE)
+  expect(feet.L).toBeDefined()
+  expect(feet.R).toBeDefined()
+})
+
 it('samples plant history without recomputing acting while retaining its clip clock', () => {
   const result = performanceOf('Son nod at 1', { cast: [DOC.cast[2]!] }, emptySet())
   const full = result.ev.poseStatesAt(1.2).find((e) => e.entityId === result.entityIds.Son)!
@@ -434,6 +511,20 @@ it('keeps an unopposed captured head beat readable while meeting the angular gat
     peak = Math.max(peak, Math.abs(Math.atan2(r[2]!, r[8]!)) * 180 / Math.PI)
   }
   expect(peak).toBeGreaterThan(5)
+  expect(checkMotion(result.scene, result.ev.shot, []).metrics.find((m) => m.id === 'head')!.pass).toBe(true)
+})
+
+it('plays a captured two-swing shake once across the authored shake instead of doubling its frequency', () => {
+  registerMocapClip('shakeNo', syntheticClip(MALE, Array.from({ length: 61 }, (_, f) => ({ headY: 0.35 * Math.sin(4 * Math.PI * f / 60) }))))
+  const result = performanceOf('Son shake head at 2', { cast: [DOC.cast[2]!] }, emptySet())
+  const yaw: number[] = []
+  for (let f = 45; f < 81; f++) {
+    const r = result.ev.finalPoseAt(result.entityIds.Son!, f / 24)!.frames.head.r
+    yaw.push(Math.atan2(r[2]!, r[8]!) * 180 / Math.PI)
+  }
+  const peaks = yaw.filter((v, i) => i > 0 && i < yaw.length - 1 && v > 1 && v > yaw[i - 1]! && v > yaw[i + 1]!)
+  expect(peaks).toHaveLength(2)
+  expect(Math.max(...yaw) - Math.min(...yaw)).toBeGreaterThan(16)
   expect(checkMotion(result.scene, result.ev.shot, []).metrics.find((m) => m.id === 'head')!.pass).toBe(true)
 })
 

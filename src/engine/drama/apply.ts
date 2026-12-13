@@ -3,6 +3,7 @@
 // over gait blends, procedural bodies use joint channels and analytic IK.
 
 import { GAITS } from '../gaits'
+import { smoothstep } from '../easing'
 import { personDims, poseEffectors, toWorld, type PersonDims } from '../skeleton'
 import { solveArmIK } from '../weapons'
 import type { ActState, BlockingTake, EntityState, Scene, V3 } from '../types'
@@ -114,6 +115,10 @@ export function applyActing(scene: Scene, take: BlockingTake | undefined, states
     const reaches = reachesInto(tr.acting!, t, { self: state, dims, base: targets, scale, props }, act)
     let loaded = false
     for (const prop of take!.tracks) for (const h of prop.holds ?? []) {
+      if (h.by === tr.entityId && take?.performanceStart !== undefined) {
+        const grip = smoothstep((t - h.from + 0.16) / 0.16) * smoothstep((h.to + 0.16 - t) / 0.16)
+        if (grip > 0) (act.grip ??= {})[h.hand] = Math.max(act.grip?.[h.hand] ?? 0, grip * 0.9)
+      }
       if (h.by !== tr.entityId || t < h.from || t >= h.to || !h.source) continue
       loaded = true
       const hand = h.hand

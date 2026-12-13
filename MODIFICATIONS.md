@@ -1798,3 +1798,10 @@ distribution review, and the ordinary complete third-party compliance review.
 - Retarget walk starts/stops to the existing path, pelvis and planted feet, preserving preparation/settling frames and cut-independent clocks. Retarget quarter/half-turn chest/arm motion over the existing stepped blocking so fixed speech is not delayed (`drama/walk-clips.ts`, `blocking.ts`, `evaluate.ts`, `mocap/final-pose.ts`, `inputs.ts`). New stance clips use the same plant grid, with contact IK applied last; the glide check reads the corrected drama pose and separates actual plants.
 - Extend clip/acting sanitization and add synthetic choice, mask, contact, timing, transition, head-speed, cut and fallback regressions (`mocap/clip-marks.ts`, `library-clips.ts`, `tests/unit/drama-clips.test.ts`). Runtime library checks remain external; no Mixamo file or sampled clip data is distributed.
 - Wait for the sliced motion report to finish in the Drama Director e2e before checking each metric. The notes become visible immediately; report visibility alone does not mean the checks have completed. All per-metric pass requirements remain enforced.
+
+## 2026-12-13 · Drama polish
+
+- Listener looks use distinct role-seeded cue slots, with the addressee first (`drama/solve.ts`). Prop ownership closes fingers after masked gestures and contact IK (`drama/apply.ts`, `mocap/act-pose.ts`, `types.ts`).
+- Long prop takes play an active interval at native tempo; a captured shake plays its complete gesture once instead of repeating each procedural swing (`drama/solve.ts`).
+- Arrival into a new idle keeps the collecting lift through the blend, so an early touchdown cannot slide into the settled stance (`mocap/final-pose.ts`).
+- Synthetic regressions cover the cues, grip, clip tempo, shake and landing (`tests/unit/drama-clips.test.ts`, `drama-solve.test.ts`); the existing bot pose and legacy guards remain authoritative.

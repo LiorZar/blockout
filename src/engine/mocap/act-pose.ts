@@ -10,7 +10,7 @@
  */
 
 import type { ActMask, ActState, V3 } from '../types'
-import { clipPose, clipSample, mocapClip, sampleLocals } from './clip'
+import { clipPose, clipSample, mocapClip, poseLocals, sampleLocals, withExtras } from './clip'
 import { poseFramesOf, type MocapDims, type MocapPose } from './fk'
 import { reachArm } from './reach'
 import { qconj, qeuler, qmul, qrot, qslerp, qswing, vadd, vscale, type Quat } from './quat'
@@ -149,6 +149,17 @@ export function actPose(m: MocapDims, pose: MocapPose, act: ActState): MocapPose
   for (const side of ['L', 'R'] as const) {
     const r = act.reach?.[side]
     if (r && (r.w > 0 || (r.we ?? 0) > 0)) out = reachArm(m, out, side, r.target, r.w, r.we ?? r.w)
+  }
+  // Ownership closes the fingers after masked takes; it never moves the
+  // wrist or the palm on which the exact prop contact depends.
+  const fist = act.grip && mocapClip('boxIdle')
+  if (fist) {
+    const fingers = poseLocals(m, out)
+    for (const [name, q] of sampleLocals(m, clipSample(fist, 0))) {
+      const w = name.startsWith('LeftHand') ? act.grip!.L : name.startsWith('RightHand') ? act.grip!.R : 0
+      if (w) fingers.set(name, qslerp(fingers.get(name) ?? [0, 0, 0, 1], q, w))
+    }
+    out = withExtras(m, out, fingers)
   }
   return out
 }

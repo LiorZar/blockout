@@ -131,9 +131,20 @@ export function poseResolver(assetId: string, m: MocapDims, fallback: (input: An
       // Let the collecting foot leave its anchor before the held idle takes over.
       const w = input.clip.w ?? 1
       const arriving = dramaStance({ ...input.clip, w: 1 }, true)
-      for (const foot of [shift.L, shift.R]) {
+      let arrival: PlantSample | undefined
+      if (arriving) for (let k = p.k1; k >= p.k0; k--) {
+        const c = p.sample(k)?.input.clip
+        if (!c || c.id !== input.clip.id || (c.w ?? 1) >= 1 || c.from || c.travelBlend === 'out') break
+        arrival = feet.get(k) ?? arrival
+      }
+      const current = samples.at(-1)!
+      for (const side of ['L', 'R'] as const) {
+        const foot = shift[side]
         if (arriving) foot.up *= 1 - w
-        if (Math.hypot(foot.x, foot.z) > 0.01) foot.up += Math.sin(Math.PI * w) * 0.05
+        // Keep an actual collecting step lifted after its correction shrinks;
+        // an identical stance never needs a step in the first place.
+        const collecting = arrival && Math.hypot(current[side].toe.x - arrival[side].toe.x, current[side].toe.z - arrival[side].toe.z) > 0.01
+        if (collecting || Math.hypot(foot.x, foot.z) > 0.01) foot.up += Math.sin(Math.PI * w) * 0.05
         foot.x *= 1 - w
         foot.z *= 1 - w
       }

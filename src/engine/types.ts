@@ -331,6 +331,7 @@ export interface ActingTrack {
  */
 export interface ActState {
   lean?: number
+  grip?: Partial<Record<'L' | 'R', number>>
   gaze?: { yaw: number; pitch: number; weight: number }
   spine: V3
   neck: V3

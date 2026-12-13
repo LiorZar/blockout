@@ -250,13 +250,31 @@ it('#04 one explicit focus wins across simultaneous lines and entrances', () => 
   expect(spans[0]).toMatchObject({ from: 1.5, to: 2 })
 })
 
-it('starts short-line listener looks within one export frame, addressee first', () => {
+it('starts the short-line addressee promptly and staggers other listeners by an export frame', () => {
   const s = performanceOf('', { lines: [{ id: 'short', who: 'Father', to: 'Son', text: 'No.', start: 1, end: 2.2 }] })
   const direct = s.tracks.get(s.entityIds.Son!)!.acting!.looks![0]!
   const other = s.tracks.get(s.entityIds.Mother!)!.acting!.looks![0]!
   expect(direct.from + direct.lag).toBeGreaterThanOrEqual(1)
-  expect(other.from + other.lag).toBeLessThanOrEqual(1 + 1 / 24)
-  expect(direct.from + direct.lag).toBeLessThan(other.from + other.lag)
+  expect(direct.from + direct.lag).toBeLessThanOrEqual(1 + 1 / 24)
+  expect(other.from + other.lag - direct.from - direct.lag).toBeGreaterThanOrEqual(1 / 24)
+  expect(other.from + other.lag).toBeLessThanOrEqual(1 + 2 / 24)
+})
+
+it.each([1.2, 3.4])('gives every listener of a %s-second line a distinct role-seeded cue independent of cast order and document ID', (duration) => {
+  const cast = [...DOC.cast, { ...DOC.cast[2]!, who: 'Guest', roleId: 'guest', start: { x: -2, z: 3, heading: 0 } }]
+  const lines = [{ id: 'short', who: 'Father', to: 'Son', text: 'No.', start: 1, end: 1 + duration }]
+  const cues = (id: string, roles = cast) => {
+    const s = performanceOf('', { id, cast: roles, lines })
+    return Object.fromEntries(['Mother', 'Son', 'Guest'].map((who) => {
+      const look = s.tracks.get(s.entityIds[who]!)!.acting!.looks!.find((l) => l.line === 'short')!
+      return [who, look.from + look.lag]
+    }))
+  }
+  const first = cues('first')
+  expect(cues('another', [...cast].reverse())).toEqual(first)
+  const times = Object.values(first).sort((a, b) => a - b)
+  for (let i = 1; i < times.length; i++) expect(times[i]! - times[i - 1]!).toBeGreaterThanOrEqual(1 / 24)
+  expect(new Set(times.map((t) => Math.ceil(t * 24))).size).toBe(3)
 })
 
 it('#25 gives short phrases an accent and varies breath and repeated nods', () => {
