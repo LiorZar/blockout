@@ -249,12 +249,23 @@ function glanceAt(track: ActingTrack, i: number, look: Look, t: number): { yaw: 
  * onset and release allow enough time for the angle being turned, so a
  * look stays continuous and returns to the front after the last span.
  */
+function unfocusedHead(track: ActingTrack, t: number, ctx: ActingCtx, self: EntityState) {
+  const act = zeroAct()
+  postureInto(track, t, act)
+  beatsInto(track, t, act)
+  const layers = gestureLayers(track, t)
+  act.gesture = layers.at(-1)
+  if (layers.length > 1) act.layers = layers
+  const clip = ctx.dims.mocap && self.clip ? { ...self.clip, act } : self.clip
+  return poseFrames(ctx.dims, self.joints, clip).head.r
+}
+
 function looksInto(track: ActingTrack, t: number, ctx: ActingCtx | undefined, out: ActState): boolean {
   const looks = track.looks ?? []
   if (!ctx || looks.length === 0) return false
   const order = looks.map((l, i) => ({ l, i })).sort((a, b) => a.l.from + a.l.lag - (b.l.from + b.l.lag))
   const starts = ctx.lookStarts ?? new WeakMap<object, LookStart>()
-  const head = poseFrames(ctx.dims, ctx.self.joints, ctx.self.clip).head.r
+  const head = unfocusedHead(track, t, ctx, ctx.self)
   const baseYaw = Math.atan2(head[2]!, head[8]!)
   const basePitch = Math.atan2(head[5]!, Math.hypot(head[2]!, head[8]!))
   let strength = 0
@@ -284,7 +295,7 @@ function looksInto(track: ActingTrack, t: number, ctx: ActingCtx | undefined, ou
     const endHeading = ctx.stateAt?.(ctx.self.entityId, l.to)?.heading ?? ctx.self.heading
     const rootTurn = initialSelf ? Math.atan2(Math.sin(endHeading - initialSelf.heading), Math.cos(endHeading - initialSelf.heading)) : 0
     const turning = Math.abs(rootTurn) > 0.01
-    const ih = initialSelf ? poseFrames(ctx.dims, initialSelf.joints, initialSelf.clip).head.r : head
+    const ih = initialSelf ? unfocusedHead(track, s, ctx, initialSelf) : head
     const iy = Math.atan2(ih[2]!, ih[8]!)
     const ip = Math.atan2(ih[5]!, Math.hypot(ih[2]!, ih[8]!))
     // Corrective gaze also removes the clip's head tilt. Budget that motion,
@@ -294,7 +305,8 @@ function looksInto(track: ActingTrack, t: number, ctx: ActingCtx | undefined, ou
     // Anchor the duration to the cue's initial body/target poses. Recomputing
     // it from a turning root makes the same head turn accelerate midway.
     const turn = Math.hypot((turning ? initial.rawYaw : initial.yaw) - anchor.yaw - (l.priority ? iy * (1 - anchor.strength * 0.9) : 0), initial.pitch - anchor.pitch - (l.priority ? ip * (1 - anchor.strength * 0.9) : 0))
-    const blend = Math.max((LOOK_IN[0] + (LOOK_IN[1] - LOOK_IN[0]) * Math.min(1, turn / LOOK_YAW)) * (l.style === 'dart' ? LOOK_DART : 1), turn / TURN_PACE + TURN_RAMP)
+    const pace = TURN_PACE - Math.min(1, Math.abs(ip)) * (20 * Math.PI / 180)
+    const blend = Math.max((LOOK_IN[0] + (LOOK_IN[1] - LOOK_IN[0]) * Math.min(1, turn / LOOK_YAW)) * (l.style === 'dart' ? LOOK_DART : 1), turn / pace + TURN_RAMP)
     const release = Math.max(LOOK_OUT, Math.hypot(a.yaw - by, a.pitch - bp) / RELEASE_PACE)
     if (t > l.to + release) continue
     const up = easedProgress((t - s) / blend, TURN_RAMP / blend, TURN_RAMP / blend)
@@ -338,7 +350,7 @@ function gestureLayers(track: ActingTrack, t: number): NonNullable<ActState['ges
   return active.map((g) => {
     const fade = Math.min(GESTURE_FADE, (g.to - g.from) / 2)
     const w = g.weight * smoothstep((t - g.from) / fade) * smoothstep((g.to - t) / fade)
-    return { id: g.id, t: g.at + t - g.from, ...(g.mirror ? { mirror: true } : {}), ...(g.hand ? { hand: g.hand } : {}), w, mask: g.mask }
+    return { id: g.id, t: g.at + (t - g.from) * (g.rate ?? 1), ...(g.relative ? { relative: true } : {}), ...(g.keepHead ? { keepHead: true } : {}), ...(g.mirror ? { mirror: true } : {}), ...(g.hand ? { hand: g.hand } : {}), w, mask: g.mask }
   })
 }
 
@@ -424,7 +436,7 @@ const vec = (v: unknown): boolean => obj(v) && num(v.x) && num(v.y) && num(v.z)
 
 const VALID: { [K in keyof Omit<ActingTrack, 'seed'>]-?: (e: Record<string, unknown>) => boolean } = {
   posture: (e) => num(e.from) && num(e.to) && EMOTION_IDS.has(e.emotion as string) && num(e.weight) && (e.lean === undefined || num(e.lean)),
-  gestures: (e) => str(e.id) && num(e.at) && num(e.from) && num(e.to) && num(e.weight) && ['upper', 'arms', 'head'].includes(e.mask as string) && (e.mirror === undefined || typeof e.mirror === 'boolean'),
+  gestures: (e) => str(e.id) && num(e.at) && num(e.from) && num(e.to) && num(e.weight) && ['upper', 'arms', 'head'].includes(e.mask as string) && (e.rate === undefined || num(e.rate) && e.rate > 0) && (e.keepHead === undefined || typeof e.keepHead === 'boolean') && (e.relative === undefined || typeof e.relative === 'boolean') && (e.mirror === undefined || typeof e.mirror === 'boolean'),
   beats: (e) => num(e.t) && ['nod', 'shake', 'tilt', 'emphasis', 'breath', 'sigh'].includes(e.kind as string) && num(e.count) && ['quick', 'normal', 'slow'].includes(e.speed as string) && num(e.size),
   looks: (e) => num(e.from) && num(e.to) && num(e.lag) && (e.priority === undefined || num(e.priority)) && obj(e.target) && ((str(e.target.entityId) && !Object.hasOwn(e.target, 'point')) || (vec(e.target.point) && !Object.hasOwn(e.target, 'entityId'))) && (e.style === undefined || ['hold', 'avert', 'dart'].includes(e.style as string)) && (e.twist === undefined || num(e.twist)),
   reaches: (e) => num(e.from) && num(e.to) && (e.hand === 'L' || e.hand === 'R') && num(e.in) && num(e.out) && obj(e.target) && str(e.target.entityId) && (e.grip === undefined || vec(e.grip)) && ['shoulderL', 'shoulderR', 'handL', 'handR', 'back', 'grip', 'mouth'].includes(e.target.point as string)

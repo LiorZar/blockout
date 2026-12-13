@@ -62,10 +62,10 @@ export interface TrackPoint {
   legProgress: number
 }
 
-const ref = (c: MarkClip): { id: string; t: number; mirror?: boolean; seat?: number } => ({ id: c.id, t: c.at, ...(c.mirror ? { mirror: true } : {}), ...(c.seat !== undefined ? { seat: c.seat } : {}) })
+const ref = (c: MarkClip): { id: string; t: number; mirror?: boolean; seat?: number; headWeight?: number } => ({ id: c.id, t: c.at, ...(c.mirror ? { mirror: true } : {}), ...(c.seat !== undefined ? { seat: c.seat } : {}), ...(c.headWeight !== undefined ? { headWeight: c.headWeight } : {}) })
 
 /** Fork (natural-motion): a mark's clip at time t: a living hold's clock runs (`at + (t − time)`), any other holds `at`. */
-const live = (m: ActorMark, t: number): { id: string; t: number; mirror?: boolean; seat?: number } => {
+const live = (m: ActorMark, t: number): ReturnType<typeof ref> => {
   const r = ref(m.clip!)
   return m.clip!.live ? { ...r, t: m.clip!.at + (t - m.time) } : r
 }
@@ -93,7 +93,7 @@ function runTime(a: MarkClip, b: MarkClip, p: TrackPoint, u: number, entity?: En
  * the leg's eased progress; `entity` the performer (its warp); `legs` its
  * track's legs (a bot's footwork windows).
  */
-export function clipStateAt(p: TrackPoint, t: number, u: number, entity?: Entity, legs?: readonly TrackLeg[]): ClipState | undefined {
+export function clipStateAt(p: TrackPoint, t: number, u: number, entity?: Entity, legs?: readonly TrackLeg[], drama = false): ClipState | undefined {
   const leg = p.leg
   if (!leg) return p.atMark?.clip ? live(p.atMark, t) : undefined
   const { from, to } = leg
@@ -107,8 +107,8 @@ export function clipStateAt(p: TrackPoint, t: number, u: number, entity?: Entity
   }
   const span = Math.min(BLEND, leg.arriveTime - leg.departTime)
   if (span <= 0) return undefined
-  if (to.clip && leg.arriveTime - t < span) return { ...live(to, t), w: smoothstep(1 - (leg.arriveTime - t) / span) }
-  if (from.clip && t - leg.departTime < span) return { ...live(from, t), w: 1 - smoothstep((t - leg.departTime) / span) }
+  if (to.clip && leg.arriveTime - t < span) return { ...live(to, t), w: smoothstep(1 - (leg.arriveTime - t) / span), ...(drama ? { travelBlend: 'in' as const } : {}) }
+  if (from.clip && t - leg.departTime < span) return { ...live(from, t), w: 1 - smoothstep((t - leg.departTime) / span), ...(drama ? { travelBlend: 'out' as const } : {}) }
   return undefined
 }
 
@@ -396,6 +396,15 @@ export function sanitizeClipMarks(scene: Scene): void {
   for (const take of list<Scene['blocking'][number]>(scene.blocking))
     for (const track of list<Scene['blocking'][number]['tracks'][number]>(take?.tracks))
       for (const m of list<ActorMark>(track?.marks)) {
+        const walk = m?.walkClips
+        if (walk !== undefined) {
+          if (!walk || typeof walk !== 'object' || Array.isArray(walk)) delete m.walkClips
+          else {
+            for (const end of ['start', 'stop'] as const)
+              if (typeof walk[end] !== 'string' || !walk[end]) delete walk[end]
+            if (!walk.start && !walk.stop) delete m.walkClips
+          }
+        }
         const c = (m as { clip?: unknown } | null)?.clip as Partial<MarkClip> | null | undefined
         if (c === undefined) continue
         if (!c || typeof c !== 'object' || typeof c.id !== 'string' || !c.id || typeof c.at !== 'number' || !Number.isFinite(c.at)) delete m.clip
@@ -407,6 +416,7 @@ export function sanitizeClipMarks(scene: Scene): void {
           if (c.as !== undefined && (typeof c.as !== 'string' || !c.as)) delete c.as
           // Fork (natural-motion): a living hold is a flag.
           if (c.live !== undefined && typeof c.live !== 'boolean') delete c.live
+          if (c.headWeight !== undefined && !(typeof c.headWeight === 'number' && Number.isFinite(c.headWeight) && c.headWeight >= 0 && c.headWeight <= 1)) delete c.headWeight
         }
       }
 }

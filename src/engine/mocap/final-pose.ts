@@ -1,11 +1,13 @@
 // Fork addition (2026): renderer and motion checks resolve the same clip, gait, crossfade and planted pose.
-import { blendPoses, groundPose, mocapClip, mocapClipPose, poseLowY } from './clip'
+import { blendPoses, chain, groundPose, mocapClip, mocapClipPose, poseLowY } from './clip'
 import { effectorsOf, jointLocals, mocapPose, poseFramesOf, type MocapPose, type MocapDims } from './fk'
 import { clipWarp, gaitClipId, gaitPose as gaitClipPose } from './gait-clips'
 import { plantCorrection, plantMoves, plantPose, plantSample, type PlantSample } from './plant-lock'
 import { swingGaitPose } from './swing-legs'
-import { actPose } from './act-pose'
-import { movesBody, type AnimInput } from './inputs'
+import { actPose, localsOf, rechain } from './act-pose'
+import { reachLeg } from './footwork'
+import { BONE_INDEX } from './rig'
+import { dramaStance, movesBody, type AnimInput } from './inputs'
 import { qeuler, qrot, qmul, vadd } from './quat'
 import { proceduralPose } from '../person-gait'
 import { bodyShape } from '../floor'
@@ -21,6 +23,31 @@ interface Posed {
   rig?: boolean
   /** held-weapons: the loop clip and time of a still or crouched gait (BotHold.loop). */
   loop?: ClipState
+}
+
+/** Retarget a walk-end take to the walk's existing root and foot phase. */
+function walkContacts(m: MocapDims, base: MocapPose, pose: MocapPose): MocapPose {
+  const I = BONE_INDEX
+  const local = localsOf(m, pose)
+  // Gaze/head cues keep their base while the recorded chest and arms settle.
+  const original = localsOf(m, base)
+  local[I.Neck] = original[I.Neck]!
+  local[I.Head] = original[I.Head]!
+  const aligned = rechain(m, { ...pose, P: [base.P[0]!, ...pose.P.slice(1)], G: [base.G[0]!, ...pose.G.slice(1)] }, local)
+  const G = [...aligned.G]
+  const legs = [[I.LeftUpLeg, I.LeftLeg, I.LeftFoot, I.LeftToeBase], [I.RightUpLeg, I.RightLeg, I.RightFoot, I.RightToeBase]] as const
+  for (const leg of legs)
+    reachLeg(G, aligned.P, leg, base.P[leg[2]]!, base.G[leg[2]]!, base.G[leg[3]]!)
+  const matched = chain(m, G, base.P[0]!)
+  for (const leg of legs) {
+    const foot = matched.P[leg[2]]!
+    const target = base.P[leg[2]]!
+    // The IK keeps a safety bend. An already extended, valid gait stance
+    // keeps its original chain instead of dragging the foot inward.
+    if (Math.hypot(foot.x - target.x, foot.y - target.y, foot.z - target.z) > 1e-7)
+      for (const bone of leg) G[bone] = base.G[bone]!
+  }
+  return chain(m, G, base.P[0]!, aligned.XG)
 }
 
 export function poseResolver(assetId: string, m: MocapDims, fallback: (input: AnimInput) => MocapPose) {
@@ -44,7 +71,10 @@ export function poseResolver(assetId: string, m: MocapDims, fallback: (input: An
   }
   /** What the bot shows for an input (see the module header). */
   const resolve = (input: AnimInput): Posed => {
-    const c = input.clip && mocapClip(input.clip.id) ? input.clip : undefined
+    const loaded = input.clip && mocapClip(input.clip.id) ? input.clip : undefined
+    // The stance grid already plans these feet. Applying the older clip
+    // footwork as well can drop the pelvis twice during an idle handoff.
+    const c = loaded && input.drama ? { ...loaded, act: undefined, ...(dramaStance(loaded, true) ? { step: undefined } : {}) } : loaded
     const w = c ? Math.min(1, Math.max(0, c.w ?? 1)) : 0
     if (c && (w >= 1 || c.from)) return { pose: mocapClipPose(m, c, input.overrides)! }
     let g = gaitPose(input)
@@ -54,6 +84,27 @@ export function poseResolver(assetId: string, m: MocapDims, fallback: (input: An
     }
     if (c) g = mix(g, { pose: mocapClipPose(m, { ...c, w: 1 }, input.overrides)! }, w)
     return g
+  }
+  const withWalk = (base: Posed, input: AnimInput): Posed => {
+    const end = input.walkClip
+    if (end && end.w > 0 && mocapClip(end.id)) {
+      // Choose the take's lead foot against the loop at their shared join,
+      // independent of which frame was sought first.
+      const join = gaitPose({ ...input, gait: 'walk', speed: 1.3, distance: end.joinLoopDistance ?? input.distance + end.joinDistance })
+      const normal = mocapClipPose(m, { id: end.id, t: end.joinT })!
+      const mirrored = mocapClipPose(m, { id: end.id, t: end.joinT, mirror: true })!
+      const feet = (p: MocapPose) => effectorsOf(m, poseFramesOf(m, p))
+      const target = feet(join.pose)
+      const error = (p: MocapPose) => {
+        const f = feet(p)
+        return Math.hypot(f.footL.x - target.footL.x, f.footL.z - target.footL.z) + Math.hypot(f.footR.x - target.footR.x, f.footR.z - target.footR.z)
+      }
+      const mirror = error(mirrored) < error(normal)
+      const w = input.clip ? Math.min(1, Math.max(0, input.clip.w ?? 1)) : 0
+      const mixed = mix(base, { pose: mocapClipPose(m, { id: end.id, t: end.t, mirror }, input.overrides)! }, end.w * (1 - w))
+      return { pose: walkContacts(m, base.pose, mixed.pose) }
+    }
+    return base
   }
   // Fork (chase-feet): each plant-lock sample's feet, per document (`AnimInput.plant.memo`).
   const plantFeet = new WeakMap<object, Map<number, PlantSample | null>>()
@@ -76,10 +127,12 @@ export function poseResolver(assetId: string, m: MocapDims, fallback: (input: An
     samples.push({ ...plantSample(m, r.pose, p.at, input.time), mixed: p.mixed, still: p.still })
     const maxDrop = input.drama ? 0.005 : undefined
     const shift = plantCorrection(samples, m.k, maxDrop)
-    if (input.drama && input.clip && !input.clip.from && input.speed < 0.05) {
+    if (input.drama && !p.clip && input.clip && input.clip.travelBlend !== 'out' && !input.clip.from && input.speed < 0.05) {
       // Let the collecting foot leave its anchor before the held idle takes over.
       const w = input.clip.w ?? 1
+      const arriving = dramaStance({ ...input.clip, w: 1 }, true)
       for (const foot of [shift.L, shift.R]) {
+        if (arriving) foot.up *= 1 - w
         if (Math.hypot(foot.x, foot.z) > 0.01) foot.up += Math.sin(Math.PI * w) * 0.05
         foot.x *= 1 - w
         foot.z *= 1 - w
@@ -89,7 +142,7 @@ export function poseResolver(assetId: string, m: MocapDims, fallback: (input: An
   }
 
   return (input: AnimInput): Posed => {
-    const r = planted(resolve(input), input)
+    const r = withWalk(planted(resolve(input), input), input)
     const c = input.clip
     if (input.drama && c && (c.id === 'sitToStand' || c.from?.id === 'sitToStand')) {
       // The feet collect in sequence as the stand settles into the idle.
@@ -101,7 +154,8 @@ export function poseResolver(assetId: string, m: MocapDims, fallback: (input: An
         : { L: lift((w - 0.42) * 1.72), R: lift(w * 1.72) }
       r.pose = plantPose(m, r.pose, shift, 0, 0.004)
     }
-    return input.acting ? { pose: actPose(m, r.pose, input.acting) } : r
+    const acting = input.acting ?? (input.drama ? input.clip?.act : undefined)
+    return acting ? { pose: actPose(m, r.pose, acting) } : r
   }
 }
 

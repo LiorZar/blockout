@@ -31,6 +31,7 @@ import { applyActing, gazeContext } from './drama/apply'
 import type { LookMemo } from './drama/acting'
 import { applyDramaHolds } from './drama/holds'
 import { planRouteHeading } from './drama/heading'
+import { walkClipAt } from './drama/walk-clips'
 import type {
   ActorMark,
   BlockingTake,
@@ -231,7 +232,7 @@ export class ShotEvaluator {
   readonly scene: Scene
   readonly shot: Shot
   private cameraLegs: Leg<CameraMark>[]
-  private entityLegs = new Map<string, { entity: Entity; marks: ActorMark[]; legs: Leg<ActorMark>[] }>()
+  private entityLegs = new Map<string, { entity: Entity; marks: ActorMark[]; legs: Leg<ActorMark>[]; drama: boolean }>()
   private rigNoise: RigNoise
   private staticEntities: Entity[] = []
 
@@ -259,7 +260,8 @@ export class ShotEvaluator {
         this.entityLegs.set(entity.id, {
           entity,
           marks: track.marks,
-          legs: track.marks.length >= 2 ? buildLegs(track.marks) : []
+          legs: track.marks.length >= 2 ? buildLegs(track.marks) : [],
+          drama: take.performanceStart !== undefined && (!!track.acting || track.marks.some((m) => !!m.walkClips))
         })
         const sorted = [...track.marks].sort((a, b) => a.time - b.time)
         this.trackFirstTime.set(entity.id, sorted[0]!.time)
@@ -387,8 +389,9 @@ export class ShotEvaluator {
   }
 
   // Only pose history may cross shot zero. The public shot and camera remain clamped.
-  poseStatesAt(absolute: number): EntityState[] {
-    return this.acted(Math.min(this.shot.duration, Math.max(0, absolute) - this.performanceStart))
+  poseStatesAt(absolute: number, includeActing = true): EntityState[] {
+    const time = Math.min(this.shot.duration, Math.max(0, absolute) - this.performanceStart)
+    return includeActing ? this.acted(time) : this.trackStates(time)
   }
 
   private samplers = new Map<string, ReturnType<typeof finalSampler>>()
@@ -407,7 +410,7 @@ export class ShotEvaluator {
     const statesAt = (u: number) => {
       const key = at(u)
       let row = samples.get(key)
-      if (!row) samples.set(key, (row = this.poseStatesAt(key)))
+      if (!row) samples.set(key, (row = this.poseStatesAt(key, !st.dramaMotion)))
       return row
     }
     const stateAt = (u: number) => statesAt(u).find((e) => e.entityId === id) ?? null
@@ -463,7 +466,7 @@ export class ShotEvaluator {
   private trackStates(time: number, grounded = true): EntityState[] {
     const entities: EntityState[] = []
 
-    for (const { entity, marks, legs } of this.entityLegs.values()) {
+    for (const { entity, marks, legs, drama } of this.entityLegs.values()) {
       const r = evaluateTrack(marks, legs, time)
       const arriveHeading = r.atMark?.arriveHeading
       // Fork: a lockFacing destination keeps the marks' facing (and its own
@@ -512,7 +515,7 @@ export class ShotEvaluator {
       const to = posed ? locked?.to : undefined
       // Fork: mocap clip marks (mocap/clip-marks.ts): the clip a bot plays, its root travel and floor line.
       const u = r.leg ? easedProgress(r.legProgress, r.leg.from.easeOut, r.leg.to.easeIn) : 0
-      const clip = entity.assetId.startsWith('person.') ? clipStateAt(r, time, u, entity, this.footwork ? legs : undefined) : undefined
+      const clip = entity.assetId.startsWith('person.') ? clipStateAt(r, time, u, entity, this.footwork ? legs : undefined, drama) : undefined
       const position = clip
         ? clipPosition(entity, r, u, heading, r.position, clip)
         : grounded && from?.joints && to?.joints && entity.assetId.startsWith('person.')
@@ -532,6 +535,11 @@ export class ShotEvaluator {
       // Fork (bot-slides): a bot on its first mark as its first leg sets off reads that leg's speed (it read 0, so frame 0 stood and crossfaded into the gait).
       const first = legs[0]
       const speed = r.speed === 0 && loopPhase !== undefined && first && r.atMark?.time === first.from.time && Math.abs(first.departTime - time) < 1e-9 ? departSpeed(first) : r.speed
+      const walk = this.take?.performanceStart !== undefined && !locked && r.leg?.to.gait === 'walk' && r.leg.to.walkClips ? r.leg : undefined
+      const stopped = this.take?.performanceStart !== undefined && r.leg?.from.walkClips?.stop
+        ? legs.find((leg) => leg.to === r.leg!.from) : undefined
+      const walkClip = walk ? walkClipAt(walk.to.walkClips!, entity, walk.path.length, r.distanceTravelled - walk.distanceBefore, { elapsed: time - walk.departTime, duration: walk.arriveTime - walk.departTime, leave: walk.from.easeOut, arrive: walk.to.easeIn })
+        : stopped ? walkClipAt(stopped.to.walkClips!, entity, stopped.path.length, stopped.path.length) : undefined
       entities.push({
         entityId: entity.id,
         position,
@@ -540,7 +548,9 @@ export class ShotEvaluator {
         distanceTravelled: r.distanceTravelled,
         speed,
         joints,
+        ...(drama && entity.assetId.startsWith('person.') ? { dramaMotion: true as const } : {}),
         ...(clip ? { clip } : {}),
+        ...(walkClip ? { walkClip } : {}),
         ...(loopPhase !== undefined ? { loopPhase } : {})
       })
     }

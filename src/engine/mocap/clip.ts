@@ -554,6 +554,19 @@ export function groundPose(m: MocapDims, pose: MocapPose, clear: number): MocapP
   return pose.XP ? { P: pose.P.map(up), G: pose.G, XP: pose.XP.map(up), XG: pose.XG } : { P: pose.P.map(up), G: pose.G }
 }
 
+/** Reduce captured neck/head variation relative to its initial pose; keep the body clock. */
+function weightedHead(clip: MocapClip, sample: ClipSample, weight: number | undefined, mirror?: boolean): ClipSample {
+  if (weight === undefined || weight >= 1) return sample
+  const first = clipSample(clip, 0, mirror)
+  const G = [...sample.G]
+  for (const [parent, bone] of [[BONE_INDEX.Spine2, BONE_INDEX.Neck], [BONE_INDEX.Neck, BONE_INDEX.Head]]) {
+    const start = qmul(qconj(first.G[parent!]!), first.G[bone!]!)
+    const local = qmul(qconj(sample.G[parent!]!), sample.G[bone!]!)
+    G[bone!] = qmul(G[parent!]!, qslerp(start, local, Math.max(0, weight)))
+  }
+  return { ...sample, G }
+}
+
 /**
  * A bot's pose for a clip state plus the overlay `joints`, grounded at the
  * (crossfaded) clearance; null when the clip isn't registered. A crossfade
@@ -562,7 +575,7 @@ export function groundPose(m: MocapDims, pose: MocapPose, clear: number): MocapP
 export function mocapClipPose(m: MocapDims, st: ClipState, joints?: Record<string, number>): MocapPose | null {
   const clip = CLIPS.get(st.id)
   if (!clip) return null
-  const s = clipSample(clip, st.t, st.mirror)
+  const s = weightedHead(clip, clipSample(clip, st.t, st.mirror), st.headWeight, st.mirror)
   // Fork (mocap-backlog): a retargeted bot's planted knees stay put (`contact-lock.ts`).
   let pose = lockKnees(m, clip, st.t, !!st.mirror, clipPose(m, s, joints))
   let clear = s.clear * clipScale(m, s.hipH)
@@ -573,7 +586,7 @@ export function mocapClipPose(m: MocapDims, st: ClipState, joints?: Record<strin
     let a: MocapPose
     let ca = 0
     if (fc && st.from) {
-      const sa = clipSample(fc, st.from.t, st.from.mirror)
+      const sa = weightedHead(fc, clipSample(fc, st.from.t, st.from.mirror), st.from.headWeight, st.from.mirror)
       a = lockKnees(m, fc, st.from.t, !!st.from.mirror, clipPose(m, sa, joints))
       ca = sa.clear * clipScale(m, sa.hipH)
     } else a = mocapPose(m, jointLocals(joints))

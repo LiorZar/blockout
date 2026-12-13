@@ -16,6 +16,7 @@ import { qrot } from '../mocap/quat'
 import { headingOf, Path } from '../path'
 import { personDims } from '../skeleton'
 import type { ActorMark, MarkClip, V3 } from '../types'
+import { headTakeWeight } from './clip-limits'
 
 /** FNV-1a, 32-bit: a stable number for an id. */
 export function hashId(s: string): number {
@@ -74,7 +75,13 @@ function posedMark(time: number, pos: V3, heading: number, clip: MarkClip): Acto
   return { id: '', time: r6(time), hold: 0, easeIn: 0, easeOut: 0, position: { ...pos }, gait: 'stand', posedMove: true, arriveHeading: heading, clip }
 }
 
-const liveClip = (id: string, phase: number, t: number, seat?: number): MarkClip => ({ id, at: r6(phase + t), live: true, ...(seat !== undefined ? { seat } : {}) })
+function boundHead(mark: MarkClip): MarkClip {
+  const clip = mocapClip(mark.id)
+  const headWeight = clip && clip.duration > 0 ? headTakeWeight(mark.id, clip.duration, 1) : 1
+  return headWeight < 1 ? { ...mark, headWeight } : mark
+}
+
+const liveClip = (id: string, phase: number, t: number, seat?: number): MarkClip => boundHead({ id, at: r6(phase + t), live: true, ...(seat !== undefined ? { seat } : {}) })
 
 /** A living hold on `idle` from t0 to t1 (two living marks; `seat` sits it on a seat top). */
 export function holdLive(at: Spot, t0: number, t1: number, idle: string, phase: number, seat?: number): Block {
@@ -203,8 +210,8 @@ export function seatTop(seat: SeatSpot, floorY: number, body: Body): number {
  * stand-to-sit over it, then the chair idle living on the performer's clock.
  * Ends on the first chair-idle mark.
  */
-export function sitOn(seat: SeatSpot, t0: number, body: Body, o: { heading: number; phase: number; idle?: string }): Block {
-  const run = motionRun('sit-down', body, { ...seat.position }, o.heading, t0, t0 + 30, false, [seat])
+export function sitOn(seat: SeatSpot, t0: number, body: Body, o: { heading: number; phase: number; idle?: string; clip?: string }): Block {
+  const run = motionRun('sit-down', body, { ...seat.position }, o.heading, t0, t0 + 30, false, [seat], undefined, o.clip)
   if (!run || run.length < 3) {
     // No chair clips: a sit on the floor where the seat is, held living.
     const floor = run ?? []
@@ -213,7 +220,8 @@ export function sitOn(seat: SeatSpot, t0: number, body: Body, o: { heading: numb
   const [a, b, c] = run as ActorMark[]
   const idle = o.idle && mocapClip(o.idle) ? o.idle : c!.clip!.id
   const sitIdle: ActorMark = { ...c!, id: '', clip: { ...liveClip(idle, o.phase, c!.time, c!.clip!.seat) } }
-  return { marks: [{ ...a!, id: '' }, { ...b!, id: '' }, sitIdle], end: sitIdle.time }
+  const descent = [a!, b!].map((m) => ({ ...m, id: '', clip: m.clip?.id === 'standToSit2' ? boundHead(m.clip) : m.clip }))
+  return { marks: [...descent, sitIdle], end: sitIdle.time }
 }
 
 /**
@@ -221,18 +229,19 @@ export function sitOn(seat: SeatSpot, t0: number, body: Body, o: { heading: numb
  * seat): from the chair idle into the sit-to-stand (its first frames on the
  * seat, so the hips never pop), ending standing on the idle, living.
  */
-export function riseFrom(seat: SeatSpot, t0: number, body: Body, o: { heading: number; phase: number; idle: string; sitIdle?: string; at?: V3 }): Block {
+export function riseFrom(seat: SeatSpot, t0: number, body: Body, o: { heading: number; phase: number; idle: string; sitIdle?: string; at?: V3; clip?: string }): Block {
   const pos = o.at ?? { ...seat.position }
   const top = seatTop(seat, pos.y, body)
   const sitIdle = o.sitIdle ?? 'sitChair'
   const first = posedMark(t0, pos, o.heading, liveClip(sitIdle, o.phase, t0, top))
-  const up = mocapClip('sitToStand') ? motionRun('stand-up', body, pos, o.heading, t0 + XFADE, t0 + XFADE + 30) : null
+  const id = o.clip ?? 'sitToStand'
+  const up = mocapClip(id) ? motionRun('stand-up', body, pos, o.heading, t0 + XFADE, t0 + XFADE + 30, false, [], undefined, id) : null
   if (!up || up.length < 2) {
     const stand = posedMark(t0 + 1, pos, o.heading, liveClip(o.idle, o.phase, t0 + 1))
     return { marks: [first, stand], end: stand.time }
   }
   const [a, b] = up as ActorMark[]
-  const rise = [{ ...a!, id: '', clip: { ...a!.clip!, seat: top } }, { ...b!, id: '', clip: { ...b!.clip!, seat: top } }]
+  const rise = [a!, b!].map((m) => ({ ...m, id: '', clip: { ...(id === 'sitToStand2' ? boundHead(m.clip!) : m.clip!), seat: top } }))
   const stand = posedMark(b!.time + XFADE, b!.position, o.heading, liveClip(o.idle, o.phase, b!.time + XFADE))
   return { marks: [first, ...rise, stand], end: stand.time }
 }

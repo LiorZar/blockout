@@ -200,6 +200,8 @@ export interface ActorMark extends MarkBase {
    * Other bodies ignore it.
    */
   clip?: MarkClip
+  /** Drama-only start/stop takes on this arrival's walking leg. */
+  walkClips?: { start?: string; stop?: string }
 }
 
 /** Fork (mocap clips): a library clip at a clip time. */
@@ -218,6 +220,8 @@ export interface MarkClip {
    * run of one clip from a living mark starts from that running time.
    */
   live?: boolean
+  /** Drama idles keep their body clock while reducing captured neck/head motion. */
+  headWeight?: number
 }
 
 /**
@@ -230,13 +234,26 @@ export interface ClipState {
   t: number
   mirror?: boolean
   w?: number
-  from?: { id: string; t: number; mirror?: boolean; seat?: number }
+  from?: { id: string; t: number; mirror?: boolean; seat?: number; headWeight?: number }
+  headWeight?: number
+  /** Generated drama travel fades distinguish departure from arrival. */
+  travelBlend?: 'in' | 'out'
   /** Fork (mocap-backlog): the seat top the clip sits on (`MarkClip.seat`). */
   seat?: number
   /** Fork (qa-fixes): the feet step over root travel the clip doesn't make (src/engine/mocap/footwork.ts). */
   step?: ClipStep
   /** Fork (natural-motion): the acting layered on the clip pose at t (src/engine/drama/acting.ts, mocap/act-pose.ts). */
   act?: ActState
+}
+
+export interface WalkClip {
+  id: string
+  t: number
+  w: number
+  /** Clip time and relative path distance where this take meets the loop. */
+  joinT: number
+  joinDistance: number
+  joinLoopDistance?: number
 }
 
 /**
@@ -298,7 +315,7 @@ export type ReachPoint = 'shoulderL' | 'shoulderR' | 'handL' | 'handR' | 'back' 
 export interface ActingTrack {
   seed: number
   posture?: { from: number; to: number; emotion: EmotionId; weight: number; lean?: number }[]
-  gestures?: { id: string; at: number; from: number; to: number; weight: number; mask: ActMask; mirror?: boolean; automatic?: boolean; hand?: 'L' | 'R' }[]
+  gestures?: { id: string; at: number; from: number; to: number; weight: number; mask: ActMask; rate?: number; relative?: boolean; keepHead?: boolean; mirror?: boolean; automatic?: boolean; hand?: 'L' | 'R' }[]
   beats?: { t: number; kind: 'nod' | 'shake' | 'tilt' | 'emphasis' | 'breath' | 'sigh'; count: number; speed: 'quick' | 'normal' | 'slow'; size: number; inhale?: number; exhale?: number }[]
   /** `twist` (rad): yaw past the ±70° clamp the chest may add, all on the spine (a seated body turning in its chair). */
   looks?: { from: number; to: number; target: { entityId: string } | { point: V3 }; lag: number; priority?: number; line?: string; style?: 'hold' | 'avert' | 'dart'; twist?: number }[]
@@ -319,7 +336,7 @@ export interface ActState {
   neck: V3
   head: V3
   shoulders: { L: number; R: number }
-  gesture?: { id: string; t: number; mirror?: boolean; w: number; mask: ActMask; hand?: 'L' | 'R' }
+  gesture?: { id: string; t: number; mirror?: boolean; w: number; mask: ActMask; relative?: boolean; keepHead?: boolean; hand?: 'L' | 'R' }
   layers?: NonNullable<ActState['gesture']>[]
   /** The reaching hands' targets, entity-local (metres, the body's own frame), their weights, and the elbow's (ahead, `we`). */
   reach?: Partial<Record<'L' | 'R', { target: V3; w: number; we?: number }>>
@@ -578,6 +595,7 @@ export interface ProjectDoc {
 export interface EntityState {
   acting?: ActState
   dramaMotion?: true
+  walkClip?: WalkClip
   propTilt?: number
   entityId: string
   position: V3

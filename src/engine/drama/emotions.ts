@@ -34,7 +34,7 @@ export interface EmotionPreset {
 const v = (x: number, y = 0, z = 0): V3 => ({ x, y, z })
 const Z = v(0)
 
-const STAND = ['idleWeight', 'idle']
+const STAND = ['idleWeight', 'idleListen', 'idle']
 const SIT = ['sitIdle2', 'sitChair']
 
 export const EMOTIONS: Readonly<Record<EmotionId, EmotionPreset>> = {
@@ -73,6 +73,7 @@ const LEXICON: Readonly<Record<string, EmotionId | 'breath' | 'sigh'>> = {
   anxious: 'anxious',
   nervous: 'anxious',
   happy: 'happy',
+  warm: 'happy',
   delighted: 'happy',
   excited: 'excited',
   tender: 'tender',

@@ -253,7 +253,7 @@ function endEarly(start: ClipRunMark, end: ClipRunMark, body: Body): void {
  * sit-down by its seat, `sitRun`), or null (keep the keyframe motion).
  */
 export function motionRun(id: string, body: Body | undefined, pos: V3, heading: number, startT: number, endT: number, mirror = false, seats: readonly SeatSpot[] = [], from?: number, clip?: string): ClipRunMark[] | null {
-  const sit = id === SIT_DOWN && playsClips(body) ? sitRun(body, pos, heading, startT, endT, seats) : null
+  const sit = id === SIT_DOWN && playsClips(body) ? sitRun(body, pos, heading, startT, endT, seats, clip) : null
   if (sit) return sit
   const spec = clip ? (playsClips(body) && mocapClip(clip) ? { clip } : null) : motionClip(id, body)
   return spec ? clipRun(from !== undefined ? { ...spec, from } : spec, body!, pos, heading, startT, endT, mirror) : null
@@ -329,8 +329,8 @@ const SIT_DOWN = 'sit-down'
  * hips land where the seat takes them, and the chair idle fills the rest;
  * anywhere else it sits on the floor. Null without those clips.
  */
-function sitRun(body: Body, pos: V3, heading: number, startT: number, endT: number, seats: readonly SeatSpot[]): ClipRunMark[] | null {
-  const into = mocapClip('standToSit')
+function sitRun(body: Body, pos: V3, heading: number, startT: number, endT: number, seats: readonly SeatSpot[], clip = 'standToSit'): ClipRunMark[] | null {
+  const into = mocapClip(clip)
   if (into) {
     const back = runTravel(into.id, body, 0, into.duration)
     const landing = toWorld(back, pos, heading, 1)

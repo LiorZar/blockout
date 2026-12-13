@@ -15,7 +15,7 @@ import { tagEmotion } from './emotions'
 
 export type { DramaCast, DramaDoc, DramaLine, DramaScript, DramaShot }
 
-export type DramaVerb = 'walk to' | 'stop' | 'turn to' | 'face' | 'sit' | 'rise' | 'stand beside' | 'hand on shoulder' | 'take' | 'sip' | 'eat' | 'put down' | 'nod' | 'shake head' | 'shrug' | 'point at' | 'look at' | 'look away' | 'listen' | 'react' | 'say'
+export type DramaVerb = 'walk to' | 'stop' | 'turn to' | 'face' | 'sit' | 'rise' | 'stand beside' | 'hand on shoulder' | 'take' | 'sip' | 'eat' | 'put down' | 'nod' | 'shake head' | 'shrug' | 'acknowledge' | 'point at' | 'look at' | 'look away' | 'listen' | 'react' | 'say'
 
 export interface DramaBeat {
   who: string
@@ -53,6 +53,7 @@ export const DRAMA_VERBS: { verb: DramaVerb; grammar: string; example: string }[
   { verb: 'nod', grammar: '<who> nod [x<n> | twice | thrice]', example: 'Agatha nod x2 quick' },
   { verb: 'shake head', grammar: '<who> shake head', example: 'Roland shake head slow' },
   { verb: 'shrug', grammar: '<who> shrug', example: 'Agatha shrug' },
+  { verb: 'acknowledge', grammar: '<who> acknowledge', example: 'Agatha acknowledge' },
   { verb: 'point at', grammar: '<who> point at <who | spot>', example: 'Roland point at door' },
   { verb: 'look at', grammar: '<who> look at <who | spot>', example: 'Anwn look at Agatha with L1' },
   { verb: 'look away', grammar: '<who> look away', example: 'Anwn look away after L5' },
@@ -176,6 +177,7 @@ export function parseBeats(text: string, script: DramaScript, spots: readonly st
     }
     if (/^shake head$/i.test(body)) return b('shake head')
     if (/^shrug$/i.test(body)) return b('shrug')
+    if (/^acknowledge$/i.test(body)) return b('acknowledge')
     if ((m = body.match(/^point at (.+)$/i))) return b('point at', { object: spotOf(m[1]!, { who: true, spot: true, xz: true, door: true }) })
     if (/^look away$/i.test(body)) return b('look away')
     if ((m = body.match(/^look at (.+)$/i))) return b('look at', { object: spotOf(m[1]!, { who: true, spot: true, xz: true, door: true }) })

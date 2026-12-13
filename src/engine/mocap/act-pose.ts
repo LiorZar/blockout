@@ -56,9 +56,13 @@ function gestureLocals(m: MocapDims, pose: MocapPose, local: Quat[], g: NonNulla
   if (!clip || !(g.w > 0)) return undefined
   const s = clipSample(clip, g.t, g.mirror)
   const gl = localsOf(m, clipPose(m, s))
+  const start = g.relative ? localsOf(m, clipPose(m, clipSample(clip, 0, g.mirror))) : undefined
   const w = Math.min(1, g.w)
-  const skip = (name: string) => g.hand && name.startsWith(g.hand === 'L' ? 'Right' : 'Left')
-  for (const b of MASK_BONES[g.mask]) if (!skip(MOCAP_BONES[b]!)) local[b] = qslerp(local[b]!, gl[b]!, w)
+  const skip = (name: string) => g.keepHead && (name === 'Neck' || name === 'Head') || g.hand && name.startsWith(g.hand === 'L' ? 'Right' : 'Left')
+  for (const b of MASK_BONES[g.mask]) if (!skip(MOCAP_BONES[b]!)) {
+    const target = start ? qmul(local[b]!, qmul(qconj(start[b]!), gl[b]!)) : gl[b]!
+    local[b] = qslerp(local[b]!, target, w)
+  }
   if (g.mask === 'head' || !pose.XG || s.X.size === 0) return undefined
   const fingers = sampleLocals(m, s)
   const out = new Map<number, Quat>()
@@ -110,6 +114,7 @@ export function actPose(m: MocapDims, pose: MocapPose, act: ActState): MocapPose
   const local = localsOf(m, pose)
   let xlocal: Map<number, Quat> | undefined
   for (const g of act.layers ?? (act.gesture ? [act.gesture] : [])) {
+    if (g.mask === 'head' && g.relative) continue
     const fingers = gestureLocals(m, pose, local, g)
     if (fingers) xlocal = new Map([...(xlocal ?? []), ...fingers])
   }
@@ -135,6 +140,11 @@ export function actPose(m: MocapDims, pose: MocapPose, act: ActState): MocapPose
     local[I.Head] = qmul(qconj(parent), qmul(turn, out.G[I.Head]!))
     out = rechain(m, pose, local, xlocal)
   }
+  // A directed nod/shake is relative to the settled gaze, so looking at a
+  // speaker does not cancel the head performance.
+  const heads = (act.layers ?? (act.gesture ? [act.gesture] : [])).filter((g) => g.mask === 'head' && g.relative)
+  for (const g of heads) gestureLocals(m, out, local, g)
+  if (heads.length) out = rechain(m, pose, local, xlocal)
   // A reaching hand last: on the acted body.
   for (const side of ['L', 'R'] as const) {
     const r = act.reach?.[side]

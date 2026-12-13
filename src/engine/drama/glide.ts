@@ -16,6 +16,7 @@ import type { ShotEvaluator } from '../evaluate'
 import { exportFrameCount } from '../export-frames'
 import { GAITS } from '../gaits'
 import { personDims } from '../skeleton'
+import { dramaStance } from '../mocap/inputs'
 import type { EntityState, Scene, V3 } from '../types'
 
 export interface GlideWarning {
@@ -38,6 +39,7 @@ const JITTER = 1e-5
 /** Whether a bot's state at a frame shows a clip that doesn't step its root. */
 export function glidingState(st: EntityState): boolean {
   const c = st.clip
+  if (dramaStance(c, st.dramaMotion)) return false
   if (!c || (c.seat !== undefined && (st.speed < 0.05 || c.id === 'standToSit' || c.id === 'sitToStand' || c.from?.id === 'sitToStand' || c.from?.id === 'standToSit')) || LOCOMOTION.has(c.id) || c.step) return false
   const w = c.w ?? 1
   if (w < 0.5) return false
@@ -90,7 +92,8 @@ export function glideWarnings(ev: ShotEvaluator, scene: Scene, step = 1 / ev.sho
         const moved = Math.min(Math.hypot(feet[0]!.x - pf[0]!.x, feet[0]!.z - pf[0]!.z), Math.hypot(feet[1]!.x - pf[1]!.x, feet[1]!.z - pf[1]!.z))
         const d = moved > JITTER * step ? moved : 0
         const r = runs.get(e.id)
-        if (r) {
+        if (d === 0) close(e.id)
+        else if (r) {
           r.to = t
           const shift = (i: number) => Math.hypot(feet[i]!.x - r.origin[i]!.x, feet[i]!.z - r.origin[i]!.z)
           r.metres = Math.max(r.metres, Math.min(shift(0), shift(1)))

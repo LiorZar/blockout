@@ -204,8 +204,8 @@ export function animatePerson(j: PersonJoints, input: AnimInput): void {
     case 'walk': {
       // Fork: stance + swing cycle. The leg moving back is the stance leg,
       // nearly straight; the swinging leg bends its knee to clear the floor.
-      const l = input.acting ? dramaStep(p) : legCycle(p, WALK)
-      const r = input.acting ? dramaStep(p + 0.5) : legCycle(p + 0.5, WALK)
+      const l = input.acting || input.drama ? dramaStep(p) : legCycle(p, WALK)
+      const r = input.acting || input.drama ? dramaStep(p + 0.5) : legCycle(p + 0.5, WALK)
       j.hipL.rotation.x = l.hip
       j.hipR.rotation.x = r.hip
       j.kneeL.rotation.x = l.knee

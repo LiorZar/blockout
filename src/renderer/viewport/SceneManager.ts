@@ -144,7 +144,7 @@ export class SceneManager {
   private evaluator: ShotEvaluator | null = null
   /** Fork (mocap clips): a camera-less evaluator and its states by time, for the bots' crossfades. */
   private poseEvaluator: ShotEvaluator | null = null
-  private poseStates = new Map<number, EntityState[]>()
+  private poseStates = new Map<string, EntityState[]>()
   private docScene: DocScene | null = null
   private shot: Shot | null = null
 
@@ -2267,10 +2267,11 @@ export class SceneManager {
     input.time += ev.performanceStart
     const bounded = (t: number) => Math.min(Math.max(0, t), shot.duration + ev.performanceStart)
     const statesAt = (time: number): EntityState[] => {
-      let states = this.poseStates.get(time)
+      const key = `${es.dramaMotion ? 'base' : 'acted'}:${time}`
+      let states = this.poseStates.get(key)
       if (!states) {
-        states = ev.poseStatesAt(time)
-        this.poseStates.set(time, states)
+        states = ev.poseStatesAt(time, !es.dramaMotion)
+        this.poseStates.set(key, states)
       }
       return states
     }

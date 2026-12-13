@@ -22,13 +22,18 @@ import { personDims } from '../skeleton'
 import type { Entity, EntityState, FightDoc, GaitId } from '../types'
 import { holdLoop, loopArm } from '../weapon-hold'
 import type { HeldWeapon } from '../weapons'
-import type { ActState, ClipState } from '../types'
+import type { ActState, ClipState, WalkClip } from '../types'
 import { GAITS } from '../gaits'
 
 /** Seconds a change of gait pose crossfades over. */
 export const GAIT_BLEND = 0.25
 
 const STILL = new Set<GaitId>(['stand', 'gesture'])
+const DRAMA_STANCE_CLIPS = new Set(['idleWeight', 'idleListen', 'idleNervous', 'idleSad', 'idleFemale', 'sitListen', 'sitIdle2', 'sitToStand2', 'standToSit2'])
+
+export function dramaStance(clip: ClipState | undefined, drama: boolean | undefined): boolean {
+  return !!drama && !!clip && ((clip.w ?? 1) >= 1 || !!clip.from) && (DRAMA_STANCE_CLIPS.has(clip.id) || !!clip.from && DRAMA_STANCE_CLIPS.has(clip.from.id))
+}
 
 /** Joint offsets that move the body (the hand channels only shape the fingers). */
 export const movesBody = (ov: Record<string, number> | undefined): boolean => !!ov && Object.entries(ov).some(([k, v]) => v !== 0 && !k.startsWith('hand'))
@@ -66,6 +71,10 @@ export function botInput(entity: Entity, es: EntityState, input: AnimInput, o: B
   if (es.acting) input.acting = es.acting
   if (es.dramaMotion) input.drama = true
   input.distance = onPhase(entity, input, es.loopPhase)
+  if (es.walkClip) input.walkClip = {
+    ...es.walkClip,
+    joinLoopDistance: onPhase(entity, { ...input, gait: 'walk', speed: 1.3 }, es.loopPhase) + es.walkClip.joinDistance
+  }
   // Fork (chase-feet): a root lifted over the ground (a vault) has its legs off the floor (`swing-legs.ts`).
   if (es.position.y > 0) input.lift = es.position.y
   // held-weapons: on a crouch, sit or lie loop the loop's own arms hold the weapons, each arm moved off the body where
@@ -88,14 +97,14 @@ export function botInput(entity: Entity, es: EntityState, input: AnimInput, o: B
   const R = hand('R')
   if (L > 0 || R > 0) input.hands = { L, R }
   const now = poseKind(entity.assetId, input)
-  if (now === 'clip') return
+  if (now === 'clip' && !dramaStance(input.clip, input.drama)) return
   // A drama mark already blends the living idle with the gait. Fading the
   // underlying gait from a second idle doubles the acceleration at takeoff.
-  if (!input.drama || !input.clip || input.speed < 0.05) crossfade(entity, es, input, now, o, change)
+  if (now !== 'clip' && (!input.drama || !input.clip || (input.clip.w ?? 1) <= 1e-9 || input.speed < 0.05)) crossfade(entity, es, input, now, o, change)
   // Fork (chase-feet): planted feet held through it (not on a bot holding a weapon: its arm rule reads the pose kind).
   // A procedural walk already grounds its stance. Treating its rig as a
   // stationary clip makes plant correction pull the pelvis down mid-stride.
-  if (es.acting && now === 'rig:walk') return
+  if ((es.acting || es.dramaMotion) && now === 'rig:walk') return
   if (o.stateAt && o.memo && o.held.size === 0 && !o.weapons?.length) plantInto(entity, es, input, o)
 }
 
@@ -155,6 +164,8 @@ export interface PlantInput {
   /** A crossfade runs this frame, or the pose stands still (as `PlantGridSample`'s). */
   mixed: boolean
   still: boolean
+  /** A drama's full clip pose, including living idles and stepped turns. */
+  clip?: boolean
   /** One object per document: the samples' feet are worked out once under it. */
   memo: object
   /** Grid sample `k`: the input the bot gets then (its crossfade too), its root, and whether a crossfade runs there (`mixed`) or the pose stands still (`still`). */
@@ -178,6 +189,7 @@ interface Grid {
   kind: string
   raw: string
   travels: boolean
+  clip?: boolean
   full?: PlantGridSample | null
 }
 
@@ -207,7 +219,8 @@ function plantInto(entity: Entity, es: EntityState, input: AnimInput, o: BotInpu
       const st = o.stateAt!(time)
       if (raw && st) {
         const kind = poseKind(entity.assetId, { ...raw, ...(st.clip ? { clip: st.clip } : {}) })
-        g = { kind, raw: poseKind(entity.assetId, raw), travels: travelsOn(entity.assetId, raw, kind) }
+        const clip = dramaStance(st.clip, es.dramaMotion)
+        g = { kind, raw: poseKind(entity.assetId, raw), travels: travelsOn(entity.assetId, raw, kind), ...(clip ? { clip: true } : {}) }
       }
       else g = null
       cells.set(k, g)
@@ -218,7 +231,9 @@ function plantInto(entity: Entity, es: EntityState, input: AnimInput, o: BotInpu
   const mixed = (k: number): boolean => {
     const now = cell(k)
     const was = cell(k - back)
-    if (!now || !was || now.kind === 'clip') return false
+    if (!now || !was) return false
+    if (now.clip) return true
+    if (now.kind === 'clip') return false
     if (es.dramaMotion && now.travels) return true
     return was.raw !== now.kind && was.raw !== 'clip' && !(was.raw.startsWith('rig:') && now.kind.startsWith('rig:'))
   }
@@ -231,9 +246,17 @@ function plantInto(entity: Entity, es: EntityState, input: AnimInput, o: BotInpu
       break
     }
   if (km < 0) return
+  const clip = dramaStance(input.clip, es.dramaMotion)
   // The window's start: its first crossfade sample, crossfades less than PLANT_GAP apart joined.
   let k0 = km
+  if (clip && !cell(k1)?.clip) k0 = k1 + 1
   for (let k = km - 1, quiet = 0; k >= 0 && quiet < gap; k--) {
+    // The arriving gait already released its correction while blending to
+    // this idle. Its stance begins from that landing, not an earlier plant.
+    if (clip && !cell(k)?.clip) {
+      k0 = Math.max(k0, k + 1)
+      break
+    }
     if (mixed(k)) {
       k0 = k
       quiet = 0
@@ -269,7 +292,7 @@ function plantInto(entity: Entity, es: EntityState, input: AnimInput, o: BotInpu
     return g.full
   }
   const travels = travelsOn(entity.assetId, input, poseKind(entity.assetId, input))
-  input.plant = { rate, k0, k1, at: { x: es.position.x, z: es.position.z, heading: es.heading }, mixed: !!input.from || (!!es.dramaMotion && travels), still: !travels, memo: o.memo!, sample }
+  input.plant = { rate, k0, k1, at: { x: es.position.x, z: es.position.z, heading: es.heading }, mixed: !!input.from || (!!es.dramaMotion && travels) || clip, still: !travels, ...(clip ? { clip: true } : {}), memo: o.memo!, sample }
 }
 
 export interface AnimInput {
@@ -294,6 +317,7 @@ export interface AnimInput {
   /** Fork (mocap clips, bots only): the clip the evaluator plays on the bot. */
   clip?: ClipState
   acting?: ActState
+  walkClip?: WalkClip
   drama?: boolean
   /** Fork (mocap clips): the entity's scale (a gait loop runs on distance over the scaled stride). */
   scale?: number
@@ -344,6 +368,7 @@ export function animationInput(entity: Entity, es: EntityState, t: number, track
     speed: es.speed,
     distance: es.distanceTravelled,
     acting: es.acting,
+    ...(es.dramaMotion ? { drama: true } : {}),
     time: t,
     overrides
   }

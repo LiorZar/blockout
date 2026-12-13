@@ -35,8 +35,11 @@ import { personDims, toWorld } from '../skeleton'
 import type { ActingTrack, ActorMark, BlockingTake, DramaCast, DramaDoc, EmotionId, Entity, HoldSpan, ReachPoint, Scene, V3 } from '../types'
 import { XFADE, hashId, holdLive, livePhase, mulberry32, numberMarks, riseFrom, seatTop, sitOn, stepTurnTime, turnDelta, turnTo, walkTo, type Block } from './blocking'
 import { EMOTIONS, lineShape } from './emotions'
+import { chooseDramaClip, idleChoices } from './clips'
+import { headCueWeight, idleBlendSeconds } from './clip-limits'
+import { speechPhase } from './speech-clips'
 import { resolveFocus, present } from './focus'
-import { beatWindow, LOOK_YAW } from './acting'
+import { beatWindow, GESTURE_FADE, LOOK_YAW } from './acting'
 import { parseBeats, type DramaBeat } from './script'
 
 export interface DramaReport {
@@ -141,6 +144,7 @@ interface Perf {
   emotions: { t: number; emotion: EmotionId }[]
   acting: Required<Omit<ActingTrack, 'seed'>> & { seed: number }
   holding: Map<'L' | 'R', string>
+  variants: Map<string, string>
 }
 
 const r6 = (t: number): number => Math.round(t * 1e6) / 1e6
@@ -211,7 +215,7 @@ export function solveDrama(doc: DramaDoc, scene: Scene, fps: number, opts: Drama
     const pos = { x: c.start.x, y: 0, z: c.start.z }
     const start: Pose = seat ? { pos: seatedAt(seat, body) ?? pos, heading: seat.heading, posture: 'sit', seat } : { pos, heading: c.start.heading, posture: c.posture }
     const seed = (doc.seed ^ hashId(roleKey(c))) >>> 0
-    perfs.set(c.who, { who: c.who, id, cast: c, body, clips, start, segs: [], free: 0, phase: 0, emotions: [], acting: { seed, posture: [], gestures: [], beats: [], looks: [], reaches: [] }, holding: new Map() })
+    perfs.set(c.who, { who: c.who, id, cast: c, body, clips, start, segs: [], free: 0, phase: 0, emotions: [], acting: { seed, posture: [], gestures: [], beats: [], looks: [], reaches: [] }, holding: new Map(), variants: new Map() })
   }
   function nearestSeat(p: V3): Entity | undefined {
     return [...seats].sort((a, b) => dist(a.transform.position, p) - dist(b.transform.position, p))[0]
@@ -235,9 +239,17 @@ export function solveDrama(doc: DramaDoc, scene: Scene, fps: number, opts: Drama
   for (const p of perfs.values()) p.emotions.sort((a, b) => a.t - b.t)
   const emotionAt = (p: Perf, t: number): EmotionId => [...p.emotions].reverse().find((e) => e.t <= t + 1e-9)?.emotion ?? 'neutral'
   const tempoAt = (p: Perf, t: number): number => EMOTIONS[emotionAt(p, t)].tempo
+  const listeningAt = (p: Perf, t: number): boolean => doc.lines.some((l) => l.who !== p.who && l.start <= t && t < l.end) && !doc.lines.some((l) => l.who === p.who && l.start <= t && t < l.end)
   const idleAt = (p: Perf, t: number, posture: 'stand' | 'sit'): string => {
-    const preset = EMOTIONS[emotionAt(p, t)]
-    return first(posture === 'sit' ? preset.idle.sit : preset.idle.stand) ?? (posture === 'sit' ? 'sitChair' : 'idle')
+    const { preferred, fallback } = idleChoices(emotionAt(p, t), posture === 'sit', listeningAt(p, t))
+    return chooseDramaClip(preferred, fallback, p.acting.seed, `idle:${t}`).id ?? (posture === 'sit' ? 'sitChair' : 'idle')
+  }
+  const chairClip = (p: Perf, kind: 'sitToStand' | 'standToSit', t: number): string => {
+    const choice = chooseDramaClip([kind + '2', kind], [], p.acting.seed, `${kind}:${t}`, p.variants.get(kind))
+    const id = choice.id ?? kind
+    p.variants.set(kind, id)
+    if (!mocapClip(kind + '2')) report.did.push(`${p.who}: missing ${kind}2 at ${t.toFixed(2)} s; fallback ${id}`)
+    return id
   }
   for (const p of perfs.values()) {
     const idle = mocapClip(idleAt(p, 0, p.start.posture))
@@ -310,7 +322,8 @@ export function solveDrama(doc: DramaDoc, scene: Scene, fps: number, opts: Drama
       return start + 0.6
     }
     const seat = pose.seat
-    const rising = (heading: number) => riseFrom(seat.spot, start, p.body, { heading, phase: p.phase, idle: idleAt(p, start, 'stand'), sitIdle: idleAt(p, start, 'sit'), at: pose.pos })
+    const clip = chairClip(p, 'sitToStand', start)
+    const rising = (heading: number) => riseFrom(seat.spot, start, p.body, { heading, phase: p.phase, idle: idleAt(p, start, 'stand'), sitIdle: idleAt(p, start, 'sit'), at: pose.pos, clip })
     let heading = pose.heading
     let rise = rising(heading)
     const clear = (r: Block) => !boxes.some((b) => b.entityId !== seat.entity.id &&
@@ -381,6 +394,17 @@ export function solveDrama(doc: DramaDoc, scene: Scene, fps: number, opts: Drama
     }
     if (turnT > 0) turn(p, dir, s)
     const w = walkTo(from.pos, to, s + turnT, { tempo, via: path.via })
+    if (p.clips) {
+      const ends: NonNullable<ActorMark['walkClips']> = {}
+      for (const end of ['start', 'stop'] as const) {
+        const base = end === 'start' ? 'walkStart' : 'walkStop'
+        const requested = base + (p.body.assetId === 'person.mocapFemale' ? 'F' : '')
+        const choice = chooseDramaClip([requested], [], p.acting.seed, `${requested}:${s}`)
+        if (choice.id) ends[end] = choice.id
+        else report.did.push(`${p.who}: missing ${requested} at ${s.toFixed(2)} s; fallback ${p.body.assetId === 'person.mocapFemale' ? 'walkFemale' : 'walk'}`)
+      }
+      if (ends.start || ends.stop) w.marks.at(-1)!.walkClips = ends
+    }
     addSeg(p, w, { pos: { ...to }, heading: travel.headingAt(travel.length), posture: 'stand' }, s + turnT)
     // It settles into its stance before the living hold takes over.
     const settled = w.end + SETTLE
@@ -388,7 +412,7 @@ export function solveDrama(doc: DramaDoc, scene: Scene, fps: number, opts: Drama
     return settled
   }
 
-  /** How long a turn on the spot from heading a to b takes from t (the turn clip's run and crossfades past STEP_TURN). */
+  /** The stepped turn keeps the blocking clock; a recorded upper body follows it. */
   const turnTime = (p: Perf, a: number, b: number, t: number): number => {
     const pose = poseAt(p, t)
     const block = p.clips ? turnTo(pose.pos, a, b, t, { tempo: tempoAt(p, t), idle: idleAt(p, t, 'stand'), phase: p.phase, body: p.body, pivot: true }) : null
@@ -408,6 +432,16 @@ export function solveDrama(doc: DramaDoc, scene: Scene, fps: number, opts: Drama
       return s + dur
     }
     const block = turnTo(pose.pos, pose.heading, h, s, { tempo: tempoAt(p, s), idle, phase: p.phase, body: p.body, pivot: true })
+    const requested = Math.abs(turnDelta(pose.heading, h)) >= Math.PI * 0.75 ? 'turn180' : turnDelta(pose.heading, h) > 0 ? 'turn90L' : 'turn90R'
+    const large = Math.abs(turnDelta(pose.heading, h)) > Math.PI / 3
+    const fallback = large && requested !== 'turn180' ? [turnDelta(pose.heading, h) > 0 ? 'turnLeft' : 'turnRight'] : []
+    const choice = chooseDramaClip(large ? [requested] : [], fallback, p.acting.seed, `turn:${s}`)
+    if (choice.id && p.holding.size < 2) {
+      const hand = p.holding.has('L') ? 'R' : p.holding.has('R') ? 'L' : undefined
+      p.acting.gestures.push({ id: choice.id, at: 0, from: s, to: block.end, rate: mocapClip(choice.id)!.duration / (block.end - s), weight: 0.35, mask: 'upper', keepHead: true, ...(hand ? { hand } : {}) })
+      if (choice.fallback) report.did.push(`${p.who}: missing ${requested} at ${s.toFixed(2)} s; fallback ${choice.id}`)
+    }
+    else if (large) report.did.push(`${p.who}: ${choice.id ? 'hands reserved for' : 'missing'} ${requested} at ${s.toFixed(2)} s; fallback stepped turn`)
     addSeg(p, block, { ...pose, heading: h }, s)
     return block.end
   }
@@ -421,14 +455,15 @@ export function solveDrama(doc: DramaDoc, scene: Scene, fps: number, opts: Drama
       addSeg(p, { marks: [plainMark(s, pos, seat.heading, 'sit')], end: s + 0.8 }, { pos, heading: seat.heading, posture: 'sit', seat }, s)
       return s + 0.8
     }
-    const plan = sitOn(seat.spot, 0, p.body, { heading: seat.heading, phase: p.phase })
+    const clip = chairClip(p, 'standToSit', s0)
+    const plan = sitOn(seat.spot, 0, p.body, { heading: seat.heading, phase: p.phase, clip })
     if (!plan.marks.length) throw new Error(`beat ${beat}: unavailable standToSit on ${label(seat.entity)}`)
     const stand = plan.marks[0]!.position
     const arrived = walk(p, { x: stand.x, y: 0, z: stand.z }, s0, undefined, seat.entity.id)
     if (dist(poseAt(p, arrived).pos, stand) > 0.05) return arrived
     const s1 = turn(p, seat.heading, arrived)
     const s = Math.max(s1, p.free)
-    const block = sitOn(seat.spot, s + XFADE, p.body, { heading: seat.heading, phase: p.phase, idle: idleAt(p, s, 'sit') })
+    const block = sitOn(seat.spot, s + XFADE, p.body, { heading: seat.heading, phase: p.phase, idle: idleAt(p, s, 'sit'), clip })
     const seated = block.marks[block.marks.length - 1]!.position
     const start = poseAt(p, s)
     block.marks.unshift(holdLive(start, s, s + XFADE, idleAt(p, s, 'stand'), p.phase).marks[0]!)
@@ -488,6 +523,13 @@ export function solveDrama(doc: DramaDoc, scene: Scene, fps: number, opts: Drama
     const ms = propMarks.get(e.id)
     return ms?.length ? ms[ms.length - 1]!.position : e.transform.position
   }
+  function contactTake(p: Perf, requested: string, fallback: string[], from: number, to: number, hand: 'L' | 'R'): void {
+    if (!p.clips) return
+    const choice = chooseDramaClip([requested], fallback, p.acting.seed, `${requested}:${from}`)
+    if (choice.fallback) report.did.push(`${p.who}: missing ${requested} at ${from.toFixed(2)} s; fallback ${choice.id ?? 'IK only'}`)
+    if (!choice.id) return
+    p.acting.gestures.push({ id: choice.id, at: 0, from: r6(from), to: r6(to), rate: mocapClip(choice.id)!.duration / (to - from), weight: 0.45, mask: 'upper', keepHead: true, hand, ...(hand === 'L' ? { mirror: true } : {}) })
+  }
   let beat = 0
   const problem = (message: string) => report.warnings.push({ beat, message })
   const take = (p: Perf, prop: Entity, t: number): undefined | { hand: 'L' | 'R'; t: number } => {
@@ -499,6 +541,7 @@ export function solveDrama(doc: DramaDoc, scene: Scene, fps: number, opts: Drama
     }
     const s = approach(p, propAt(prop), at)
     const hand = reach(p, { entityId: prop.id, point: 'grip' }, propAt(prop), s, 0.9)
+    contactTake(p, 'pickUpSmall', ['pickUp'], s, s + 0.9, hand)
     const grab = s + 0.5
     const list = holds.get(prop.id) ?? []
     list.push({ beat, by: p.id, hand, from: r6(grab), to: r6(T), source: { ...propAt(prop) } })
@@ -528,6 +571,7 @@ export function solveDrama(doc: DramaDoc, scene: Scene, fps: number, opts: Drama
     const ms = propMarks.get(prop.id)!
     ms.push(plainMark(s + 0.5, top, prop.transform.rotationY, 'stand'))
     reach(p, { entityId: prop.id, point: 'grip' }, top, s, 0.9, hand)
+    contactTake(p, 'putDownSmall', ['pickUp'], s, s + 0.9, hand)
     span.destination = { ...top }
     span.to = r6(s + 0.5)
     p.holding.delete(hand)
@@ -555,6 +599,7 @@ export function solveDrama(doc: DramaDoc, scene: Scene, fps: number, opts: Drama
       s = r.t
     }
     p.acting.reaches.push({ from: r6(s), to: r6(s + 1.6), hand: held[0], target: { entityId: p.id, point: 'mouth' }, in: 0.5, out: 0.5, sip: what === 'sip' })
+    if (what === 'sip') contactTake(p, 'drink', [], s, s + 1.6, held[0])
     p.free = Math.max(p.free, s + 1.6)
     report.did.push(`${p.who} ${what}s at ${s.toFixed(1)} s`)
     if (tookHere) putDown(p, tookHere, undefined, s + 1.6)
@@ -717,7 +762,8 @@ export function solveDrama(doc: DramaDoc, scene: Scene, fps: number, opts: Drama
         if (op.posture === 'sit' && poseAt(p, s).posture === 'stand') {
           p.acting.posture.push({ from: s, to: s + span - 0.5, emotion: 'neutral', weight: 1, lean: 0.21 })
         }
-        reach(p, { entityId: other.id, point: near }, at, s, span)
+        const hand = reach(p, { entityId: other.id, point: near }, at, s, span)
+        contactTake(p, 'reachShoulder', [], s, s + span, hand)
         p.free = Math.max(p.free, s + (b.forS ?? 2.5))
         report.did.push(`${p.who}'s hand on ${other.who}'s shoulder at ${s.toFixed(1)} s`)
         break
@@ -756,15 +802,23 @@ export function solveDrama(doc: DramaDoc, scene: Scene, fps: number, opts: Drama
         break
       }
       case 'nod':
-        p.acting.beats.push({ t: r6(t), kind: 'nod', count: b.count ?? 1, speed: b.speed ?? 'normal', size: 1 })
+        end = headBeat(p, { t: r6(t), kind: 'nod', count: b.count ?? 1, speed: b.speed ?? 'normal', size: 1 })
         break
       case 'shake head':
-        p.acting.beats.push({ t: r6(t), kind: 'shake', count: 2, speed: b.speed ?? 'normal', size: 1 })
+        end = headBeat(p, { t: r6(t), kind: 'shake', count: 2, speed: b.speed ?? 'normal', size: 1 })
         break
+      case 'acknowledge':
       case 'shrug': {
-        const id = first(['shrug'])
-        if (id) p.acting.gestures.push({ id, at: 0, from: r6(t), to: r6(t + (mocapClip(id)!.duration || 1.5)), weight: 0.8, mask: 'upper' })
-        else p.acting.beats.push({ t: r6(t), kind: 'breath', count: 1, speed: 'normal', size: 2 })
+        const id = first([b.verb])
+        if (id) {
+          const to = r6(t + (mocapClip(id)!.duration || 1.5))
+          p.acting.gestures.push({ id, at: 0, from: r6(t), to, weight: 0.8, mask: 'upper', keepHead: true })
+          if (b.verb === 'acknowledge') p.acting.gestures.push({ id, at: 0, from: r6(t), to, weight: 0.4, mask: 'head', relative: true })
+        }
+        else {
+          report.did.push(`${p.who}: missing ${b.verb} at ${t.toFixed(2)} s; fallback procedural ${b.verb === 'shrug' ? 'breath' : 'nod'}`)
+          p.acting.beats.push({ t: r6(t), kind: b.verb === 'shrug' ? 'breath' : 'nod', count: 1, speed: 'normal', size: b.verb === 'shrug' ? 2 : 0.8 })
+        }
         break
       }
       case 'react': {
@@ -805,12 +859,12 @@ export function solveDrama(doc: DramaDoc, scene: Scene, fps: number, opts: Drama
 
   function lookSpan(p: Perf, name: string, at: V3, from: number, to: number): void {
     const other = perfs.get(name) ?? byLabel(name)
-    p.acting.looks.push({ from: r6(from), to: r6(to), target: other ? { entityId: other.id } : { point: { ...at, y: at.y || 1.0 } }, lag: 0.2 })
+    p.acting.looks.push({ from: r6(from), to: r6(to), target: other ? { entityId: other.id } : { point: { ...at, y: at.y || 1.0 } }, lag: 0.2, priority: 4 })
   }
 
   function reaction(p: Perf, r: (typeof EMOTIONS)['neutral']['reactions'][number], t: number): void {
-    if (r === 'nod') p.acting.beats.push({ t: r6(t), kind: 'nod', count: 1, speed: 'normal', size: 0.8 })
-    else if (r === 'shake') p.acting.beats.push({ t: r6(t), kind: 'shake', count: 2, speed: 'normal', size: 0.8 })
+    if (r === 'nod') headBeat(p, { t: r6(t), kind: 'nod', count: 1, speed: 'normal', size: 0.8 })
+    else if (r === 'shake') headBeat(p, { t: r6(t), kind: 'shake', count: 2, speed: 'normal', size: 0.8 })
     else if (r === 'tilt') p.acting.beats.push({ t: r6(t), kind: 'tilt', count: 1, speed: 'slow', size: 0.7 })
     else if (r === 'sigh') p.acting.beats.push({ t: r6(t), kind: 'sigh', count: 1, speed: 'normal', size: 1 })
     else if (r === 'flinch') p.acting.beats.push({ t: r6(t), kind: 'emphasis', count: 1, speed: 'quick', size: -1 })
@@ -818,6 +872,22 @@ export function solveDrama(doc: DramaDoc, scene: Scene, fps: number, opts: Drama
       const pose = poseAt(p, t)
       p.acting.looks.push({ from: r6(t), to: r6(t + 1.2), target: { point: toWorld({ x: 1.2, y: 1.1, z: -1.2 }, pose.pos, pose.heading, 1) }, lag: 0, style: 'avert' })
     }
+  }
+
+  function headBeat(p: Perf, b: NonNullable<ActingTrack['beats']>[number]): number {
+    const window = beatWindow(b)
+    const soft = ['sad', 'weary'].includes(emotionAt(p, b.t))
+    const requested = b.kind === 'nod' ? soft ? 'nodThoughtful' : 'nodYes' : soft ? 'shakeNoSoft' : 'shakeNo'
+    const choice = chooseDramaClip([requested], [], p.acting.seed, `head:${b.t}`)
+    if (!p.clips || !choice.id) {
+      p.acting.beats.push(b)
+      report.did.push(`${p.who}: missing ${requested} at ${b.t.toFixed(2)} s; fallback procedural ${b.kind}`)
+      return window.to
+    }
+    const count = Math.max(1, Math.round(b.count))
+    const span = (window.to - window.from) / count
+    for (let i = 0; i < count && window.from + i * span < T; i++) p.acting.gestures.push({ id: choice.id, at: 0, from: r6(window.from + i * span), to: r6(window.from + (i + 1) * span), rate: mocapClip(choice.id)!.duration / span, weight: 0.4 * b.size, mask: 'head', relative: true })
+    return window.to
   }
 
   // 2 · The lines: looks, gestures, stresses, breaths, reactions.
@@ -853,7 +923,7 @@ export function solveDrama(doc: DramaDoc, scene: Scene, fps: number, opts: Drama
     }
     if (l.still) continue
     const shape = lineShape(l.text, l.start, l.end)
-    const hasBeat = (t: number) => speaker.acting.beats.some((b) => b.kind !== 'breath' && Math.abs(b.t - t) < 0.65)
+    const hasBeat = (t: number) => speaker.acting.beats.some((b) => b.kind !== 'breath' && Math.abs(b.t - t) < 0.65) || speaker.acting.gestures.some((g) => g.mask === 'head' && g.from - 0.1 <= t && t <= g.to)
     for (const s of shape.stresses) if (!hasBeat(s)) speaker.acting.beats.push({ t: r6(s - 0.2), kind: 'emphasis', count: 1, speed: 'normal', size: 1 })
     for (const br of shape.breaths) {
       const inhale = Math.min(0.62, 0.18 + (l.end - br.t) * 0.15)
@@ -861,22 +931,32 @@ export function solveDrama(doc: DramaDoc, scene: Scene, fps: number, opts: Drama
     }
     // Gestures on about half the long phrases (natural size), not while walking or handling a prop.
     const seated = poseAt(speaker, l.start).posture === 'sit'
-    const clip = first(seated ? ['talkSit', 'talk'] : ['talk2', 'talk'])
-    if (clip) {
+    const previousTalk = speaker.acting.gestures.filter((g) => g.automatic).at(-1)?.id
+    {
+      let previous = previousTalk
       for (const ph of shape.phrases) {
         const preset = EMOTIONS[emotionAt(speaker, ph.from)]
+        const requested = seated ? ['talkSit'] : emotionAt(speaker, ph.from) === 'angry' ? ['talkArgue'] : ['talk2', 'talk']
+        const choice = chooseDramaClip(requested, ['talk'], speaker.acting.seed, `talk:${l.id}:${ph.from}`, previous)
+        const clip = choice.id
+        if (!clip) continue
         const stress = shape.stresses.find((t) => t >= ph.from && t <= ph.to)
         const short = ph.to - ph.from < 1.5
         const strongest = shape.phrases.reduce((a, b) => a.to - a.from >= b.to - b.from ? a : b)
         if (!stress && (short ? strongest !== ph || shape.stresses.length > 0 : rng() >= preset.gestureRate)) continue
         if (speaker.acting.beats.some((b) => b.kind === 'shake' && b.t < ph.to && b.t + 0.8 > ph.from)) continue
+        if (speaker.acting.gestures.some((g) => g.mask === 'head' && g.id.startsWith('shakeNo') && g.from < ph.to && g.to > ph.from)) continue
         if (speaker.segs.some((s) => s.move && s.t0 < ph.to && s.t1 > ph.from)) continue
         const [lo, hi] = preset.gestureWeight
-        const c = mocapClip(clip)!
         const used = new Set([...holds.values()].flat().filter((h) => h.by === speaker.id && h.from < ph.to && h.to > ph.from).map((h) => h.hand))
         for (const r of speaker.acting.reaches) if (r.from < ph.to && r.to > ph.from) used.add(r.hand)
         if (used.size === 2) continue
-        speaker.acting.gestures.push({ automatic: true, ...(used.size ? { hand: used.has('L') ? 'R' as const : 'L' as const } : {}), id: clip, at: r6(rng() * Math.max(0, c.duration - (ph.to - ph.from))), from: r6(ph.from), to: r6(ph.to), weight: r6((stress ? hi : lo + rng() * (hi - lo)) * (short ? 0.48 : 1) * (shape.quiet ? 0.65 : 1)), mask: seated ? 'arms' : 'upper' })
+        const hand = used.size ? used.has('L') ? 'R' : 'L' : undefined
+        const last = speaker.acting.gestures.filter((g) => g.automatic && g.id === clip).at(-1)
+        const phase = speechPhase(clip, ph.to - ph.from, (stress ?? (ph.from + ph.to) / 2) - ph.from, speaker.acting.seed ^ Math.floor(rng() * 4294967296), hand, last)
+        speaker.acting.gestures.push({ automatic: true, ...(hand ? { hand } : {}), id: clip, ...phase, at: r6(phase.at), from: r6(ph.from), to: r6(ph.to), weight: r6((stress ? hi : lo + rng() * (hi - lo)) * (short ? 0.48 : 1) * (shape.quiet ? 0.65 : 1)), mask: seated ? 'arms' : 'upper', keepHead: true })
+        previous = clip
+        if (choice.fallback) report.did.push(`${speaker.who}: missing ${choice.requested.join('/')} at ${ph.from.toFixed(2)} s; fallback ${clip}`)
       }
     }
   }
@@ -917,11 +997,16 @@ export function solveDrama(doc: DramaDoc, scene: Scene, fps: number, opts: Drama
     let pose = p.start
     const fill = (a: number, b: number): void => {
       if (b - a < 1e-6) return
-      marks.push(...holdRun(p, pose, a, b))
+      marks.push(...holdRun(p, pose, a, b, marks.at(-1)))
     }
     for (const s of p.segs) {
       fill(cursor, s.t0)
-      marks.push(...s.marks)
+      const incoming = marks.at(-1)
+      const first = s.marks[0]?.clip
+      // Keep the incoming living base through a turn's short head lead-in.
+      // The following hold owns any change of idle or emotion.
+      const keep = incoming?.clip?.live && Math.abs(incoming.time - s.t0) < 1e-6 && first?.live && s.marks.every((m) => m.clip?.live && m.clip.id === first.id)
+      marks.push(...(keep ? s.marks.map((m) => ({ ...m, clip: { ...m.clip!, id: incoming.clip!.id, headWeight: incoming.clip!.headWeight } })) : s.marks))
       cursor = Math.max(cursor, s.t1 + (s.marks[s.marks.length - 1]?.gait === 'walk' ? SETTLE : 0))
       pose = s.end
     }
@@ -936,12 +1021,20 @@ export function solveDrama(doc: DramaDoc, scene: Scene, fps: number, opts: Drama
           return m
         }
         if (!runAt || runAt.id !== m.clip.id) runAt = { id: m.clip.id, at: m.clip.at }
-        return { ...m, clip: { id: m.clip.id, at: runAt.at, ...(m.clip.mirror ? { mirror: true } : {}), ...(m.clip.seat !== undefined ? { seat: m.clip.seat } : {}) } }
+        return { ...m, clip: { id: m.clip.id, at: runAt.at, ...(m.clip.headWeight !== undefined ? { headWeight: m.clip.headWeight } : {}), ...(m.clip.mirror ? { mirror: true } : {}), ...(m.clip.seat !== undefined ? { seat: m.clip.seat } : {}) } }
       })
     }
     const byFrom = <S extends { from: number }>(list: S[]): S[] | undefined => (list.length ? [...list].sort((a, b) => a.from - b.from) : undefined)
     const a = p.acting
     a.looks = resolveFocus(a.looks, p.cast)
+    for (const g of a.gestures.filter((g) => g.mask === 'head' && g.relative)) {
+      const focus = a.looks.some((l) => l.from + l.lag < g.to && l.from + l.lag + 0.9 > g.from || l.to < g.to && l.to + 1.2 > g.from)
+      const moving = [...perfs.values()].some((q) => q.segs.some((s) => s.move && s.t0 < g.to && s.t1 + SETTLE > g.from))
+      const mood = p.emotions.some((e) => e.t < g.to && e.t + 0.5 > g.from)
+      const overlap = a.gestures.some((other) => other !== g && other.mask === 'head' && other.from < g.to - 1e-6 && other.to > g.from + 1e-6)
+      g.weight = headCueWeight(g.id, g.to - g.from, g.weight, focus || moving || mood || overlap ? 32 : 144, GESTURE_FADE)
+      report.did.push(`${p.who}: ${g.id} head weight ${g.weight.toFixed(3)} at ${g.from.toFixed(2)} s to keep the turn-speed budget`)
+    }
     const beats = a.beats.length ? [...a.beats].sort((x, y) => x.t - y.t) : undefined
     const acting: ActingTrack = { seed: a.seed, ...pick('posture', byFrom(a.posture)), ...pick('gestures', byFrom(a.gestures)), ...pick('beats', beats), ...pick('looks', byFrom(a.looks)), ...pick('reaches', byFrom(a.reaches)) }
     tracks.set(p.id, { marks: joined, ...(withActing ? { acting } : {}) })
@@ -950,25 +1043,31 @@ export function solveDrama(doc: DramaDoc, scene: Scene, fps: number, opts: Drama
   for (const [id, ms] of propMarks) tracks.set(id, { marks: numberMarks(ms, `${id}-d`), holds: holds.get(id) ?? [] })
 
   /** A living hold from a to b where the performer is, changing idle every 6–12 s (seeded), or a plain mark for a body without clips. */
-  function holdRun(p: Perf, pose: Pose, a: number, b: number): ActorMark[] {
+  function holdRun(p: Perf, pose: Pose, a: number, b: number, entering?: ActorMark): ActorMark[] {
     if (!p.clips) return [plainMark(a, pose.pos, pose.heading, pose.posture === 'sit' ? 'sit' : 'stand')]
     const seat = pose.posture === 'sit' && pose.seat ? seatTop(pose.seat.spot, 0, p.body) : undefined
     const rng = mulberry32((p.acting.seed ^ Math.round(a * 1000)) >>> 0)
     const out: ActorMark[] = []
     let t = a
-    let idle = idleAt(p, a, pose.posture)
+    let previous: string | undefined
     while (t < b - 1e-6) {
-      const preset = EMOTIONS[emotionAt(p, t)]
-      const list = (pose.posture === 'sit' ? preset.idle.sit : preset.idle.stand).filter((id) => mocapClip(id))
+      const { preferred, fallback } = idleChoices(emotionAt(p, t), pose.posture === 'sit', listeningAt(p, t))
+      const choice = chooseDramaClip(preferred, fallback, p.acting.seed, `idle:${t}`, previous)
+      const idle = choice.id ?? (pose.posture === 'sit' ? 'sitChair' : 'idle')
+      const prior = out.at(-1) ?? entering
+      if (prior?.clip && prior.clip.id !== idle && (!out.length ? Math.abs(prior.time - a) < 1e-6 : true))
+        t = Math.min(b, Math.max(t, prior.time + idleBlendSeconds(prior.clip.id, idle, p.phase + prior.time)))
       const len = 6 + rng() * 6
-      const end = b - t > len + 3 ? t + len : b
+      const voice = pose.posture === 'sit' ? doc.lines.flatMap((l) => [l.start, l.end]).filter((v) => v > t + 1e-6) : []
+      const nextEmotion = Math.min(p.emotions.find((e) => e.t > t + 1e-6)?.t ?? b, ...voice)
+      const end = Math.min(b - t > len + 3 ? t + len : b, nextEmotion)
       out.push(...holdLive({ pos: pose.pos, heading: pose.heading }, t, end, idle, p.phase, seat).marks)
+      if (choice.fallback) report.did.push(`${p.who}: missing ${choice.requested.join('/')} at ${t.toFixed(2)} s; fallback ${idle}`)
+      const headWeight = out.at(-1)?.clip?.headWeight
+      if (headWeight !== undefined) report.did.push(`${p.who}: ${idle} head weight ${headWeight.toFixed(3)} at ${t.toFixed(2)} s to keep the turn-speed budget`)
       t = end
-      if (t < b - 1e-6) {
-        const next = list.length > 1 ? list[(list.indexOf(idle) + 1) % list.length]! : idle
-        if (next !== idle) t += IDLE_XFADE
-        idle = next
-      }
+      if (t < b - 1e-6 && (preferred.length > 1 || nextEmotion === end)) t = Math.min(b, t + IDLE_XFADE)
+      previous = idle
     }
     return out
   }
