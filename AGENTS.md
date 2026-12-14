@@ -165,6 +165,8 @@ Fork additions (2026; the catalog is `mcp/tools.json`, shared by both transports
 | `get_drama` / `delete_drama` | `dramaId` | A drama's script and report; forget it (its shots and marks stay) |
 | `list_drama_verbs` | — | The beat grammar: each verb with its grammar and an example |
 | `check_motion` | `shotId?` or `dramaId?` | Measured export frames, coverage, contacts, whole walks, gaze and speech diagnostics for a shot or drama. Drama shots resolve their own lines |
+| `apply_floor_plan` | `plan` (object or text) | Build a floor plan from the floor-plan editor (JSON v1/v2) into the active scene in one undo step: `set.wall` walls with openings cut, catalog seats, labelled `set.block` pieces, cast with walking marks, a shot per camera. Re-apply updates what it built and leaves the rest. Returns `{entities, walls, cast, shots, warnings}` |
+| `get_floor_plan` | — | The active scene as floor-plan JSON v2 (the applied plan with poses read back, or read from scratch) for the editor's Load JSON |
 
 **HTTP transport.** The main process also serves these tools over MCP Streamable HTTP (`src/main/mcp-http.ts`) at `http://127.0.0.1:17480/mcp` (`BLOCKOUT_MCP_PORT` overrides; `0` = any free port), relaying through the same `invoke` as the control server. It is localhost-only and refuses foreign `Host` and any `Origin`. `claude mcp add --transport http blockout http://127.0.0.1:17480/mcp` (local scope; the app never registers itself). e2e specs must set `BLOCKOUT_MCP_PORT` to a free port.
 

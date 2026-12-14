@@ -1,4 +1,4 @@
-// Modified for cross-platform Windows support and the fork's MCP tools (natural-motion: the drama tools' timeout) in 2026; see MODIFICATIONS.md.
+// Modified for cross-platform Windows support and the fork's MCP tools (natural-motion: the drama tools' timeout; floor plan: apply_floor_plan's) in 2026; see MODIFICATIONS.md.
 /**
  * Localhost-only HTTP control server. External agents (MCP clients, Codex,
  * Hermes, …) drive a running Blockout by POSTing actions here; each action
@@ -30,10 +30,10 @@ const CONTROL_CAPABILITIES = ['health', 'rpc', 'set_reference', 'motion-handoff-
 
 // Per-action timeouts: rendering/exporting legitimately take longer.
 // Fork (qa-fixes): tools that cast or move bots wait up to 120 s for the Mixamo clips (renderer/control/handler.ts), then solve.
-// Fork (natural-motion): a drama's staging and its motion check too.
-const BOT_TOOLS = new Set(['stage_fight', 'update_fight', 'spawn_sequence', 'spawn_choreography', 'choreograph_entities', 'apply_motion', 'stage_drama', 'update_drama', 'get_drama', 'check_motion'])
+// Fork (natural-motion): a drama's staging and its motion check too. Fork (floor plan): a plan's cast may be bots.
+const BOT_TOOLS = new Set(['stage_fight', 'update_fight', 'spawn_sequence', 'spawn_choreography', 'choreograph_entities', 'apply_motion', 'stage_drama', 'update_drama', 'get_drama', 'check_motion', 'apply_floor_plan'])
 
-function timeoutForAction(action: string): number {
+export function timeoutForAction(action: string): number {
   if (action.startsWith('export_')) return 600_000
   if (action === 'screenshot') return 120_000
   if (BOT_TOOLS.has(action)) return 180_000

@@ -1,4 +1,4 @@
-// Modified in this fork (2026): CameraMark.shot (live shot words), Scene.fights, ActorMark.lockFacing, ActorMark.posedMove, Entity.heldBy (weapons), ActorMark.clip / EntityState.clip (mocap clips), ClipState.step (bot footwork), EntityState.loopPhase (bot foot phase), MarkClip.as, MarkBase.handle (curve handles), MarkClip.live, EntityTrack.acting / holds, Entity.holds, ClipState.act, Scene.dramas and the acting and drama types (natural-motion); see MODIFICATIONS.md.
+// Modified in this fork (2026): CameraMark.shot (live shot words), Scene.fights, ActorMark.lockFacing, ActorMark.posedMove, Entity.heldBy (weapons), ActorMark.clip / EntityState.clip (mocap clips), ClipState.step (bot footwork), EntityState.loopPhase (bot foot phase), MarkClip.as, MarkBase.handle (curve handles), MarkClip.live, EntityTrack.acting / holds, Entity.holds, ClipState.act, Scene.dramas and the acting and drama types (natural-motion), Scene.floorPlan (the floor-plan converter); see MODIFICATIONS.md.
 /**
  * Blockout document model.
  *
@@ -559,6 +559,17 @@ export interface DramaDoc extends DramaScript {
   shotIds: Record<string, string>
 }
 
+/**
+ * Fork (floor plan): a plan drawn in the floor-plan editor, as applied to a
+ * scene. `plan` is the normalized JSON v2 plan; `ids` and `shotIds` map each
+ * plan key (`type:label#n`, walls `wall#i`) to the entity or shot it built.
+ */
+export interface FloorPlanDoc {
+  plan: Record<string, unknown>
+  ids: Record<string, string>
+  shotIds: Record<string, string>
+}
+
 export interface Scene {
   id: string
   name: string
@@ -571,6 +582,8 @@ export interface Scene {
   fights?: FightDoc[]
   /** Fork (natural-motion): staged dramas (the Drama Director). Their solved marks and acting live in their shots' takes. */
   dramas?: DramaDoc[]
+  /** Fork (floor plan): the floor plan applied to this scene, and the entities and shots it owns (engine/floor-plan.ts). */
+  floorPlan?: FloorPlanDoc
   blocking: BlockingTake[]
   shots: Shot[]
   /**

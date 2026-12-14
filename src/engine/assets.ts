@@ -1,4 +1,4 @@
-// Modified in this fork (2026): catalog additions, mocap bots, the open road; see MODIFICATIONS.md.
+// Modified in this fork (2026): catalog additions, mocap bots, the open road, the floor-plan set kit; see MODIFICATIONS.md.
 /**
  * Asset catalog — engine-side metadata for every built-in library item.
  * The renderer maps each id to a procedural grey-box builder; the engine
@@ -6,6 +6,7 @@
  * info (library UI, prompts).
  */
 
+import { pieceHeight } from './set-kit'
 import type { EntityCategory } from './types'
 
 export type Motion = 'biped' | 'quadruped' | 'wheeled' | 'rail' | 'flying' | 'static'
@@ -282,7 +283,10 @@ export const ASSET_CATALOG: AssetSpec[] = [
   A('prim.cylinder', 'Cylinder', 'primitives', 1, 0.5, 0, 'static', 'a cylinder'),
   A('prim.ramp', 'Ramp', 'primitives', 1, 1, 0, 'static', 'a ramp'),
   A('prim.wall', 'Wall segment', 'primitives', 2.7, 1.5, 0, 'static', 'a wall'),
-  A('prim.stairs', 'Stairs', 'primitives', 2, 1, 0, 'static', 'stairs')
+  A('prim.stairs', 'Stairs', 'primitives', 2, 1, 0, 'static', 'stairs'),
+  // Fork (floor plan): a plan's walls with their openings cut, and its pieces Blockout has no model for (set-kit.ts).
+  A('set.wall', 'Set wall', 'environment', 3, 1, 0, 'static', 'the walls of a room'),
+  A('set.block', 'Set block', 'primitives', 0.75, 0.5, 0, 'static', 'a block')
 ]
 
 const byId = new Map(ASSET_CATALOG.map((a) => [a.id, a]))
@@ -303,8 +307,10 @@ export function assetSpec(assetId: string): AssetSpec {
   }
 }
 
-/** World-space height of an entity (asset height × entity scale × height param). */
+/** World-space height of an entity (asset height × entity scale × height param; a set wall or block's own height × scale). */
 export function entityHeight(assetId: string, scale: number, params?: Record<string, number | string>): number {
+  const piece = pieceHeight(assetId, params) // fork (floor-plan converter): set pieces carry their real size in params
+  if (piece !== null) return piece * scale
   const spec = assetSpec(assetId)
   const heightParam = typeof params?.height === 'number' ? params.height : 1
   return spec.height * scale * heightParam

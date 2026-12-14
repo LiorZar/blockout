@@ -23,6 +23,7 @@
  */
 
 import { assetSpec } from '../assets'
+import { pieceReach } from '../set-kit'
 import type { Body } from '../floor'
 import { mocapClip } from '../mocap/clip'
 import { SEAT_ASSETS, type SeatSpot } from '../mocap/library-clips'
@@ -665,7 +666,9 @@ export function solveDrama(doc: DramaDoc, scene: Scene, fps: number, opts: Drama
           if (e) {
             const from = poseAt(p, t).pos
             const d = dist(from, target)
-            const stop = assetSpec(e.assetId).footprint * e.transform.scale + 0.35
+            // Fork (floor-plan converter): a set wall or block stops at its own edge, not its catalog footprint.
+            const edge = pieceReach(e.assetId, e.params, e.transform.scale, e.transform.rotationY, from.x - target.x, from.z - target.z)
+            const stop = (edge ?? assetSpec(e.assetId).footprint * e.transform.scale) + 0.35
             to = d > stop ? { x: target.x + ((from.x - target.x) * stop) / d, y: 0, z: target.z + ((from.z - target.z) * stop) / d } : from
           }
         }

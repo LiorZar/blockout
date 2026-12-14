@@ -100,7 +100,8 @@ const PRIMITIVE_SHAPES: Record<string, string> = {
   'prim.cylinder': 'cylinder',
   'prim.ramp': 'ramp',
   'prim.wall': 'wall',
-  'prim.stairs': 'block of stairs'
+  'prim.stairs': 'block of stairs',
+  'set.block': 'block'
 }
 
 /** The studio mannequins and the mocap bots (fork) render as grey plastic mannequins. */

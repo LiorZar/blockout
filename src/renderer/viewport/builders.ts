@@ -1,4 +1,4 @@
-// Modified in this fork (2026): person rig proportions from engine skeleton.ts, joint-override and gait signs fixed, studio mannequins, weapon builders hook, gaits grounded on the floor (engine floor.ts), motion root channels on the pelvis, mocap bots, mocap clip inputs, the nightclub's light cones editor-only, the open road, a bot's plant-lock samples and lift; see MODIFICATIONS.md.
+// Modified in this fork (2026): person rig proportions from engine skeleton.ts, joint-override and gait signs fixed, studio mannequins, weapon builders hook, gaits grounded on the floor (engine floor.ts), motion root channels on the pelvis, mocap bots, mocap clip inputs, the nightclub's light cones editor-only, the open road, a bot's plant-lock samples and lift, the floor-plan set kit; see MODIFICATIONS.md.
 /**
  * Procedural grey-box builders for the Blockout viewport.
  *
@@ -21,6 +21,8 @@ import { dressMannequin } from './mannequin-mesh'
 import { buildWeapon, isWeaponModel, onFloor } from './weapon-builders'
 import { OPEN_ROAD, roadLength } from '@engine/road-kit'
 import { openRoadGroup } from './road-kit'
+import { SET_BLOCK, SET_WALL, blockParams, wallParams } from '@engine/set-kit'
+import { setBlockGroup, setWallGroup } from './set-kit'
 
 export type { AnimInput } from '@engine/mocap/inputs'
 
@@ -6041,6 +6043,15 @@ export function buildAsset(assetId: string, params?: Record<string, number | str
   if (assetId === OPEN_ROAD) {
     const group = openRoadGroup(roadLength(params))
     return { group, height: assetSpec(assetId).height, setTint: makeSetTint(group) }
+  }
+  // Fork (floor plan): a plan's walls and blocks take their size from their params (set-kit.ts).
+  if (assetId === SET_WALL) {
+    const group = setWallGroup(params)
+    return { group, height: wallParams(params).height, setTint: makeSetTint(group) }
+  }
+  if (assetId === SET_BLOCK) {
+    const group = setBlockGroup(params)
+    return { group, height: blockParams(params).h, setTint: makeSetTint(group) }
   }
   if (assetId.startsWith('env.')) return buildEnv(assetId)
   if (assetId.startsWith('prim.')) return buildPrimitive(assetId)

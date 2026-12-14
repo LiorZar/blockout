@@ -1,4 +1,4 @@
-// Modified for cross-platform Windows support and the fork's MCP tools (incl. shot words, Fight Director, held weapons, mocap bots, their clips and their fights, routines on the set, car chases on an open road, curved mark paths, the Drama Director) in 2026; see MODIFICATIONS.md.
+// Modified for cross-platform Windows support and the fork's MCP tools (incl. shot words, Fight Director, held weapons, mocap bots, their clips and their fights, routines on the set, car chases on an open road, curved mark paths, the Drama Director, the floor-plan converter) in 2026; see MODIFICATIONS.md.
 /**
  * Renderer side of the agent control server (see src/main/control.ts and
  * mcp/blockout-mcp.mjs). External agents — Claude Code, Codex, Hermes, any
@@ -46,7 +46,8 @@ import type { FightSolution } from '@engine/fight/solve'
 import type { DramaScript, FightBeat, FightDoc, FightOutcome } from '@engine/types'
 import { DRAMA_VERBS, validateScript } from '@engine/drama/script'
 import { checkMotionSteps } from '@engine/drama/check'
-import { dramaMetricsAsync, dramaResult } from '../drama-store'
+import { dramaMetricsAsync, dramaResult, type DramaStoreApi } from '../drama-store'
+import { applyFloorPlanIn, getFloorPlanIn } from '../floor-plan-store'
 
 type Params = Record<string, unknown>
 type ControlResult = { ok: boolean; data?: unknown; error?: string }
@@ -118,6 +119,31 @@ function requireManager(): NonNullable<ReturnType<typeof getSceneManager>> {
   const m = getSceneManager()
   if (!m) throw new Error('Viewport not ready yet — try again in a moment.')
   return m
+}
+
+/** The store's parts the floor-plan commands use; an apply is one undo step of its own. */
+function floorPlanApi(): DramaStoreApi {
+  const s = useStore.getState()
+  return { scene: () => useStore.getState().scene(), sceneId: s.sceneId, mutate: (l, fn) => useStore.getState().mutate(l, fn, { coalesce: false }) }
+}
+
+/** After a plan is applied: the active shot is one that still exists (the plan's first), and a selection of what is gone is dropped. */
+function settleAfterPlan(): void {
+  const st = useStore.getState()
+  const scene = st.scene()
+  if (!scene) return
+  if (!scene.shots.some((sh) => sh.id === st.shotId)) {
+    const first = Object.values(scene.floorPlan?.shotIds ?? {}).find((id) => scene.shots.some((sh) => sh.id === id))
+    useStore.setState({ shotId: first ?? scene.shots[0]?.id ?? null, time: 0, playing: false })
+  }
+  const sel = st.selection
+  const alive = (id: string): boolean => scene.entities.some((e) => e.id === id)
+  if (sel?.kind === 'mark' || sel?.kind === 'marks') st.setSelection(null) // the plan lays its marks afresh
+  else if (sel?.kind === 'entity' && !alive(sel.entityId)) st.setSelection(null)
+  else if (sel?.kind === 'entities') {
+    const kept = sel.entityIds.filter(alive)
+    if (kept.length < sel.entityIds.length) st.setSelection(kept.length ? { kind: 'entities', entityIds: kept } : null)
+  }
 }
 
 function requireDoc(): void {
@@ -580,6 +606,20 @@ const MOCAP_WAIT = 120_000
  * The bots' bodies load before their clips; a fight, routine or motion laid
  * in between plays keyframe moves and keeps them, so such a call waits.
  */
+/** The assets a floor plan names (its cast's `asset`), from the object or its JSON text. */
+function planAssets(plan: unknown): string[] {
+  let p = plan
+  if (typeof p === 'string') {
+    try {
+      p = JSON.parse(p)
+    } catch {
+      return []
+    }
+  }
+  const items = (p as { items?: unknown } | null)?.items
+  return Array.isArray(items) ? items.map((it) => (it as { asset?: unknown } | null)?.asset).filter((v): v is string => typeof v === 'string') : []
+}
+
 function involvesBots(action: string, params: Params): boolean {
   const scene = useStore.getState().scene()
   const assetOf = (id: string): string => scene?.entities.find((e) => e.id === id)?.assetId ?? ''
@@ -589,6 +629,8 @@ function involvesBots(action: string, params: Params): boolean {
   else if (action === 'update_fight') ids = (scene?.fights?.find((f) => f.id === params.fightId)?.fighterIds ?? []).map(assetOf)
   else if (action === 'spawn_sequence' || action === 'spawn_choreography') ids = list('bodies')
   else if (action === 'choreograph_entities' || action === 'apply_motion') ids = list('entityIds').map(assetOf)
+  // Fork (floor plan): a plan's cast may name a bot asset.
+  else if (action === 'apply_floor_plan') ids = planAssets(params.plan)
   // Fork (natural-motion): a drama's cast.
   else if (action === 'stage_drama' || action === 'update_drama') {
     const cast = (params.script as { cast?: unknown } | undefined)?.cast
@@ -935,6 +977,19 @@ async function execute(action: string, params: Params): Promise<unknown> {
       if (!s.scene()?.dramas?.some((d) => d.id === id)) throw new Error(`delete_drama: no drama "${id}": get_state lists the scene's dramas.`)
       s.deleteDrama(id)
       return { deleted: true }
+    }
+
+    // Fork (floor plan): a plan from the floor-plan editor, built into the scene and read back.
+    case 'apply_floor_plan': {
+      requireDoc()
+      const applied = applyFloorPlanIn(floorPlanApi(), params.plan)
+      settleAfterPlan()
+      return applied
+    }
+
+    case 'get_floor_plan': {
+      requireDoc()
+      return getFloorPlanIn(floorPlanApi())
     }
 
     case 'list_drama_verbs':

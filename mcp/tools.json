@@ -2178,5 +2178,42 @@
     "annotations": {
       "readOnlyHint": true
     }
+  },
+  {
+    "name": "apply_floor_plan",
+    "title": "Build the set from a floor plan",
+    "description": "Build a floor plan drawn in the floor-plan editor into the active scene, in one undo step. Walls become set walls with their doors, arches and windows cut out; chairs, stools, benches, sofas and armchairs become catalog seats; other pieces become labelled grey blocks; each cast member becomes a person (or the item's asset) with its path as walking marks at 1.4 m/s in the master take; each camera becomes its own shot with its lens, sensor, aspect, height, tilt and drawn move as camera marks and its shot words as notes. Re-applying updates what the plan built, removes what left it and never touches anything else. Lens is clamped to 8–400 mm and tilt to ±89.9° (get_floor_plan keeps the plan's values). Returns {entities, walls, cast, shots, warnings}.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "plan": {
+          "type": [
+            "object",
+            "string"
+          ],
+          "description": "The floor-plan JSON (v1 or v2) from the floor-plan editor's Copy for Claude, as an object or text."
+        }
+      },
+      "required": [
+        "plan"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "destructiveHint": true
+    }
+  },
+  {
+    "name": "get_floor_plan",
+    "title": "Read the set as a floor plan",
+    "description": "The active scene as floor-plan JSON v2, for the editor's Load JSON. After apply_floor_plan it is the applied plan with every built wall, piece, cast member and camera read back from the scene (moves made in Blockout show); otherwise it reads the scene's walls, props, people and shots from scratch. Metres, x east, z south, rot in degrees clockwise.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true
+    }
   }
 ]

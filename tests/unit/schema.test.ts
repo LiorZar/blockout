@@ -1,3 +1,4 @@
+// Modified in this fork (2026): the scene's floor-plan doc round trip; see MODIFICATIONS.md.
 import { describe, expect, it } from 'vitest'
 import {
   createProject,
@@ -28,6 +29,19 @@ describe('schema round-trip', () => {
     const { doc: parsed, issues } = parseProject(json)
     expect(issues).toEqual([])
     expect(parsed).toEqual(doc)
+  })
+
+  it('a scene keeps its floor plan doc, and a malformed one is dropped (fork)', () => {
+    const doc = createProject('Plan')
+    doc.scenes[0]!.floorPlan = { plan: { version: 2 }, ids: { 'wall#0': 'x' }, shotIds: {} }
+    const { doc: parsed } = parseProject(serializeProject(doc))
+    expect(parsed).toEqual(doc)
+    for (const bad of [5, { plan: 5, ids: {}, shotIds: {} }, { plan: {}, ids: [], shotIds: {} }, { plan: {}, ids: {} }]) {
+      const raw = JSON.parse(serializeProject(doc))
+      raw.scenes[0].floorPlan = bad
+      const back = parseProject(JSON.stringify(raw)).doc!
+      expect(back.scenes[0]!.floorPlan).toBeUndefined()
+    }
   })
 
   it('serialization is byte-stable regardless of key insertion order', () => {

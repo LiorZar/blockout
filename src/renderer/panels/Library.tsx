@@ -758,6 +758,8 @@ const THUMBS: Record<string, string> = {
   'env.sky': '☁️',
   'env.houseFull': '🏠',
   'env.openRoad': '🛣️', // fork (street-kit)
+  'set.wall': '🧱', // fork (floor plan)
+  'set.block': '⬛', // fork (floor plan)
   // Primitives
   'prim.cube': '⬜',
   'prim.cylinder': '⚪',

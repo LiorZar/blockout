@@ -1,4 +1,4 @@
-// Modified for cross-platform Windows support in 2026, and in this fork (scene.fights and heldBy migration, malformed mark clips dropped, natural-motion acting sanitized); see MODIFICATIONS.md.
+// Modified for cross-platform Windows support in 2026, and in this fork (scene.fights and heldBy migration, malformed mark clips dropped, natural-motion acting sanitized, a malformed floor-plan doc dropped); see MODIFICATIONS.md.
 /**
  * Document creation, validation, and git-friendly serialization.
  * Projects are folders; this module owns the JSON shape. Serialization is
@@ -253,6 +253,12 @@ export function serializeProject(doc: ProjectDoc): string {
  * rely on their shape without version-gating. Never throws — an unrecognized
  * value is replaced with its safe default rather than rejected.
  */
+const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
+
+function isFloorPlanDoc(v: unknown): boolean {
+  return isObj(v) && isObj(v.plan) && isObj(v.ids) && isObj(v.shotIds)
+}
+
 function migrateProject(doc: ProjectDoc): ProjectDoc {
   for (const scene of doc.scenes) {
     // Fork: held weapons — drop dangling or impossible heldBy links.
@@ -265,6 +271,8 @@ function migrateProject(doc: ProjectDoc): ProjectDoc {
       if (take && typeof take === 'object' && !Number.isFinite(take.performanceStart)) delete take.performanceStart
     sanitizeDramaHolds(scene)
     sanitizeDramas(scene)
+    // Fork (floor plan): the applied plan's doc — malformed → dropped (engine/floor-plan.ts).
+    if (!isFloorPlanDoc((scene as { floorPlan?: unknown }).floorPlan)) delete scene.floorPlan
     // Fork: scripted fights (src/engine/fight/) — missing or malformed → [].
     const fights = (scene as { fights?: unknown }).fights
     scene.fights = Array.isArray(fights)

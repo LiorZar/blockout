@@ -1,4 +1,4 @@
-<!-- Modified for cross-platform Windows support in 2026; see MODIFICATIONS.md. -->
+<!-- Modified for cross-platform Windows support and the fork's floor-plan commands in 2026; see MODIFICATIONS.md. -->
 
 # Blockout MCP — drive the app from an AI agent
 
@@ -172,6 +172,8 @@ when Blockout's tools aren't available (for example, port 17480 is taken).
 | `update_mark` | `lane, markId, time?, x?, y?, z?, gait?, hold?, easeIn?, easeOut?, panDeg?, tiltDeg?, rollDeg?, focalLength?, focusDistance?, release?` | Edit one mark. A camera mark framed by shot words is re-solved every frame: its pose takes edits only with `release: true`, which freezes the framing into a plain mark first. |
 | `delete_marks` | `lane, markIds` | Delete marks from one lane. |
 | `apply_motion` | `entityIds, presetId` | A motion-library move (`list_motion_presets`) on people, replacing their marks. |
+| `apply_floor_plan` | `plan` | Build a plan from the floor-plan editor (JSON v1/v2, object or text) into the active scene in one undo step: walls with openings cut, seats, labelled blocks, cast with walking marks, a shot per camera. Re-applying updates only what it built. Returns `{entities, walls, cast, shots, warnings}`. |
+| `get_floor_plan` | — | The active scene as floor-plan JSON v2, for the editor's Load JSON. |
 | `undo` / `redo` / `save_project` | — | History, and save now (the app also autosaves). |
 | `list_export_profiles` | — | The AI models Blockout exports for: length limits (minimum, frame cap and length per output resolution where a model has them), aspects, frame rate, file and prompt caps, what to attach where. |
 | `export_shot` | `profileId?, passes?, labels?, resolution?` | Export the clean package (default `seedance-2`, clean + depth; `minimax-h3-max` for MiniMax H3 Max, `ltx-2.3-render-to-real`, `kling-v3-omni`, `seedance-2.5` for those models): reference video, depth video, stills and `prompt.txt`. Returns `packagePath`, `relativePath`, `prompt` and `warnings` (limits the shot breaks). |

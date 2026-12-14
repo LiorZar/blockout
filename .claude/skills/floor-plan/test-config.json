@@ -1,0 +1,105 @@
+{
+  "title": "Floor plan check fixture",
+  "storageKey": "fp-check-v1",
+  "room": [
+    8,
+    6
+  ],
+  "layout": {
+    "walls": [
+      {
+        "x1": -4,
+        "z1": -3,
+        "x2": 4,
+        "z2": -3,
+        "t": 0.3
+      },
+      {
+        "x1": 4,
+        "z1": -3,
+        "x2": 4,
+        "z2": 3,
+        "t": 0.3
+      },
+      {
+        "x1": 4,
+        "z1": 3,
+        "x2": -4,
+        "z2": 3,
+        "t": 0.3
+      },
+      {
+        "x1": -4,
+        "z1": 3,
+        "x2": -4,
+        "z2": -3,
+        "t": 0.3
+      }
+    ],
+    "items": [
+      {
+        "type": "person",
+        "label": "Mara",
+        "x": -1,
+        "z": 0,
+        "rot": 0
+      },
+      {
+        "type": "person",
+        "label": "Oskar",
+        "x": 1,
+        "z": 0,
+        "rot": 0
+      },
+      {
+        "type": "table",
+        "label": "Table",
+        "x": 0,
+        "z": -1.5,
+        "rot": 0
+      },
+      {
+        "type": "camera",
+        "label": "Camera",
+        "x": 0,
+        "z": 2,
+        "rot": 0,
+        "lens": 24
+      }
+    ]
+  },
+  "cast": [
+    {
+      "name": "Mara",
+      "color": "#e58aa8"
+    },
+    {
+      "name": "Guard",
+      "color": "#9bbf6a"
+    }
+  ],
+  "types": {
+    "agatha": {
+      "label": "Agatha",
+      "w": 0.5,
+      "d": 0.5,
+      "kind": "mark",
+      "fill": "#5b7fa6"
+    },
+    "box": {
+      "label": "Bracelet box",
+      "w": 0.3,
+      "d": 0.2,
+      "h": 0.15,
+      "fill": "#c09a58"
+    }
+  },
+  "extraPalette": [
+    [
+      "Story props",
+      [
+        "box"
+      ]
+    ]
+  ]
+}
