@@ -1805,3 +1805,7 @@ distribution review, and the ordinary complete third-party compliance review.
 - Long prop takes play an active interval at native tempo; a captured shake plays its complete gesture once instead of repeating each procedural swing (`drama/solve.ts`).
 - Arrival into a new idle keeps the collecting lift through the blend, so an early touchdown cannot slide into the settled stance (`mocap/final-pose.ts`).
 - Synthetic regressions cover the cues, grip, clip tempo, shake and landing (`tests/unit/drama-clips.test.ts`, `drama-solve.test.ts`); the existing bot pose and legacy guards remain authoritative.
+
+## 2026-12-14 · WHITEOUT guide method
+
+- The `stage-drama` skill (`.claude/skills/stage-drama/SKILL.md`) adds Chase AI's WHITEOUT checks for the exported guide, from [cpp-motion-guide](https://github.com/cth9191/cpp-motion-guide) (MIT). Step 7: export the clean pass with no labels and check it muted, at the first, middle and last frame of every shot and on both sides of every cut. Step 8 writes the prompt package for the ebook's blockout-guided sequence: the cut list, the colour key, the references and what the grey-box can't show. Documentation only; no code changed.
