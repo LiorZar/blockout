@@ -1,7 +1,7 @@
 // Fork addition (2026): procedural gait math shared with viewport/builders.ts.
 import { lowestY, type BodyShape } from './floor'
 import { GAITS } from './gaits'
-import type { PersonDims } from './skeleton'
+import { restTurn, type PersonDims } from './skeleton'
 import type { AnimInput } from './mocap/inputs'
 import type { RigLocals } from './mocap/fk'
 import type { V3 } from './types'
@@ -13,6 +13,9 @@ type PersonJoints = Record<keyof RigLocals, Joint> & {
   legLen: number
   baseLean: number
   shape: BodyShape
+  /** Fork (collide/): the rest turn each hanging arm took this frame (skeleton.ts restTurn), kept out of the channels. */
+  restL?: number
+  restR?: number
 }
 
 const TAU = 2 * Math.PI
@@ -34,7 +37,7 @@ export function proceduralPose(shape: BodyShape, input: AnimInput) {
     elbowL: joint(), elbowR: joint(), hipL: joint(), hipR: joint(), kneeL: joint(), kneeR: joint()
   }
   animatePerson(j, input)
-  return { joints: gaitChannels(j), root: j.root, shoulderY: j.shoulderR.rotation.y }
+  return { joints: { ...gaitChannels(j), ...armTurn(input.overrides) }, root: j.root, shoulderY: j.shoulderR.rotation.y }
 }
 
 function resetPersonPose(j: PersonJoints): void {
@@ -51,6 +54,8 @@ function resetPersonPose(j: PersonJoints): void {
   j.shoulderR.rotation.set(0, 0, 0)
   j.elbowL.rotation.set(0, 0, 0)
   j.elbowR.rotation.set(0, 0, 0)
+  j.restL = 0
+  j.restR = 0
 }
 
 /**
@@ -143,6 +148,14 @@ function runLeg(phase: number, c: RunCycle, d: PersonDims, duty: number): { hip:
   }
 }
 
+/** Fork (collide/): the override's arm turns (the gesture gait's own turn travels as `shoulderY`). */
+function armTurn(ov: AnimInput['overrides']): Record<string, number> {
+  const out: Record<string, number> = {}
+  if (ov?.shoulderLY !== undefined) out.shoulderLY = ov.shoulderLY
+  if (ov?.shoulderRY !== undefined) out.shoulderRY = ov.shoulderRY
+  return out
+}
+
 /** Fork: the gait pose's lowest point over the root (engine floor.ts proxy, before the manual joint offsets). */
 function gaitChannels(j: PersonJoints) {
   return {
@@ -157,8 +170,8 @@ function gaitChannels(j: PersonJoints) {
     headZ: -j.head.rotation.z,
     shoulderLX: -j.shoulderL.rotation.x,
     shoulderRX: -j.shoulderR.rotation.x,
-    shoulderLZ: -j.shoulderL.rotation.z,
-    shoulderRZ: j.shoulderR.rotation.z,
+    shoulderLZ: -j.shoulderL.rotation.z - (j.restL ?? 0),
+    shoulderRZ: j.shoulderR.rotation.z - (j.restR ?? 0),
     elbowL: j.elbowL.rotation.x,
     elbowR: j.elbowR.rotation.x,
     hipLX: -j.hipL.rotation.x,
@@ -323,6 +336,9 @@ export function animatePerson(j: PersonJoints, input: AnimInput): void {
     j.shoulderR.rotation.x -= ov.shoulderRX ?? 0
     j.shoulderL.rotation.z -= ov.shoulderLZ ?? 0
     j.shoulderR.rotation.z += ov.shoulderRZ ?? 0
+    // Fork (collide/): the arm's turn about its own length, positive outward on both sides.
+    j.shoulderL.rotation.y += ov.shoulderLY ?? 0
+    j.shoulderR.rotation.y -= ov.shoulderRY ?? 0
     j.elbowL.rotation.x += ov.elbowL ?? 0
     j.elbowR.rotation.x += ov.elbowR ?? 0
     j.hipL.rotation.x -= ov.hipLX ?? 0
@@ -348,5 +364,16 @@ export function animatePerson(j: PersonJoints, input: AnimInput): void {
     // gait plus the joints rests where that pose rests: a walk under a
     // fighter's guard keeps its feet down (it floated by the guard's knee bend).
     if (ownPose) j.root.position.y += before - gaitLowest(j) + lowestY(j.shape, ov) - lowestY(j.shape, undefined)
+  }
+  // Fork (collide/): a mannequin's hanging arm turns out off its hips, fading as
+  // the arm is posed (skeleton.ts restTurn; poseFrames adds the same turn).
+  if (j.shape.dims.armRest) {
+    const arm = (s: Joint, e: Joint, side: 'L' | 'R'): Record<string, number> => ({
+      [`shoulder${side}X`]: s.rotation.x, [`shoulder${side}Y`]: s.rotation.y, [`shoulder${side}Z`]: s.rotation.z, [`elbow${side}`]: e.rotation.x
+    })
+    j.restL = restTurn(j.shape.dims, arm(j.shoulderL, j.elbowL, 'L'), 'L')
+    j.restR = restTurn(j.shape.dims, arm(j.shoulderR, j.elbowR, 'R'), 'R')
+    j.shoulderL.rotation.z -= j.restL
+    j.shoulderR.rotation.z += j.restR
   }
 }

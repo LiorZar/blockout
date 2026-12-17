@@ -78,6 +78,7 @@ describe('choreography: mirrorJoints', () => {
     expect(m.torsoY).toBe(-0.5)
     expect(m.headZ).toBe(-0.3)
     expect(mirrorJoints(m)).toEqual(pose)
+    expect(mirrorJoints({ shoulderLY: 0.3, shoulderRY: -0.1 })).toEqual({ shoulderLY: -0.1, shoulderRY: 0.3 })
   })
 })
 

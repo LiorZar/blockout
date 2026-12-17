@@ -56,7 +56,7 @@ describe('extracting a character', () => {
   it('fits the same body as the engine fixture (vertices on their heaviest bone)', () => {
     const a = fitMocapRig(extractMocap(fixtureCharacter()), 1.8)
     const b = fitMocapRig(fixtureSource(), 1.8)
-    for (const key of Object.keys(b.dims) as (keyof typeof b.dims)[]) expect(a.dims[key], key).toBeCloseTo(b.dims[key], 5)
+    for (const key of Object.keys(b.dims) as Exclude<keyof typeof b.dims, 'sculpt' | 'armRest'>[]) expect(a.dims[key], key).toBeCloseTo(b.dims[key], 5)
     expect(a.scale).toBeCloseTo(b.scale, 6)
   })
 

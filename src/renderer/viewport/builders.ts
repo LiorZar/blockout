@@ -12,7 +12,7 @@
 import * as THREE from 'three'
 import type { AnimInput } from '@engine/mocap/inputs'
 import { assetSpec } from '@engine/assets'
-import { personDims } from '@engine/skeleton'
+import { personDims, restTurn } from '@engine/skeleton'
 import { bodyShape, type BodyShape } from '@engine/floor'
 import { animatePerson } from '@engine/person-gait'
 import { isMocapAsset, MOCAP_STAND_IN } from '@engine/mocap/registry'
@@ -319,6 +319,8 @@ function buildMannequin(assetId: string, params?: Record<string, number | string
   const setTint = makeSetTint(group)
   const animate = (input: AnimInput) => animatePerson(j, input)
   animate({ gait: 'stand', phase: 0, speed: 0, distance: 0, time: 0 })
+  // Fork (collide/): the hanging arm's rest turn, for hold.ts steadyArm (animatePerson adds the same).
+  group.userData.armRest = (side: 'L' | 'R', overrides: Record<string, number> | undefined): number => restTurn(dims, overrides, side)
   return { group, height: dims.H, animate, setTint }
 }
 

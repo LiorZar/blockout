@@ -2,6 +2,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { useStore } from '@renderer/store'
 import { dramaMetricsAsync } from '@renderer/drama-store'
+import { collisionSet } from '@renderer/collision-set'
 import { checkMotion } from '@engine/drama/check'
 import { dramaEntityId } from '@engine/drama/solve'
 import { clearMocapClips } from '@engine/mocap/clip'
@@ -33,7 +34,8 @@ function load(): ProjectDoc {
 
 const scene = (): NonNullable<ReturnType<ReturnType<typeof useStore.getState>['scene']>> => useStore.getState().scene()!
 
-describe('drama in the store', () => {
+// Every stage runs the self and collision checks on every frame (collide/): ~2.5–5 s alone, past 5 s under a full suite.
+describe('drama in the store', { timeout: 20_000 }, () => {
   beforeEach(() => {
     load()
   })
@@ -113,6 +115,7 @@ describe('drama in the store: the motion check off the main thread\'s way', () =
   beforeEach(() => {
     load()
   })
+  // The check runs the self and collision checks on every frame (collide/): ~4.4 s alone, past 5 s under a full suite.
   it('stages without the check when asked, then checks in slices that let timers run', async () => {
     const r = useStore.getState().stageDrama({ script: SCRIPT, check: false })
     expect(r.report.metrics).toEqual([])
@@ -127,10 +130,11 @@ describe('drama in the store: the motion check off the main thread\'s way', () =
     const whole = doc.shots.map((ds) => {
       const shot = sc.shots.find((x) => x.id === doc.shotIds[ds.id])!
       const id = (who: string): string => dramaEntityId(doc, who)
-      return checkMotion(sc, shot, doc.lines.map((l) => ({ ...l, who: id(l.who), ...(l.to ? { to: id(l.to) } : {}), start: l.start - ds.start, end: l.end - ds.start })), 24)
+      const collision = collisionSet(sc, sc.blocking.find((b) => b.id === shot.blockingTakeId) ?? sc.blocking[0])
+      return checkMotion(sc, shot, doc.lines.map((l) => ({ ...l, who: id(l.who), ...(l.to ? { to: id(l.to) } : {}), start: l.start - ds.start, end: l.end - ds.start })), 24, { collision })
     })
     expect(JSON.stringify(metrics)).toBe(JSON.stringify(whole))
-  })
+  }, 20_000)
 })
 
 describe('drama boundaries', () => {
@@ -189,7 +193,7 @@ describe('drama boundaries', () => {
     expect(scene().dramas![0]!.name).toBe('two')
   })
 
-  it('#26 rejects empty output and reports deleted shots', async () => {
+  it('#26 rejects empty output and reports deleted shots', { timeout: 20_000 }, async () => {
     expect(() => st().stageDrama({ script: { ...SCRIPT, cast: [], shots: [], beats: '', lines: [] } })).toThrow(/shots|cast/)
     const a = run()
     st().mutate('delete shot', (doc) => { doc.scenes[0]!.shots = doc.scenes[0]!.shots.filter((s) => s.id !== a.shots[0]!.id) })

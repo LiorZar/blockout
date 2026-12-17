@@ -169,6 +169,7 @@ function firstOf(ids: readonly string[]): MotionPreset | undefined {
 const LR_PAIRS: readonly [string, string][] = [
   ['shoulderLX', 'shoulderRX'],
   ['shoulderLZ', 'shoulderRZ'],
+  ['shoulderLY', 'shoulderRY'], // fork (collide/): the arm's turn
   ['elbowL', 'elbowR'],
   ['hipLX', 'hipRX'],
   ['hipLZ', 'hipRZ'],

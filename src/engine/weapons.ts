@@ -20,9 +20,10 @@
 
 import { assetSpec } from './assets'
 import { LABEL_COLOR_NAMES } from './palette'
-import { personDims, poseFrames, toWorld, type PersonDims } from './skeleton'
+import { armZ, personDims, poseFrames, restTurn, toWorld, type PersonDims } from './skeleton'
 import type { ClipState, Entity, EntityState, HeldBy, V3 } from './types'
 import { easedRigLift, heldRotation, holdArm, holdLoop, liftJoints, rigLift } from './weapon-hold'
+import { clearArm } from './collide/clear-arm'
 
 export type Hand = HeldBy['hand']
 
@@ -190,7 +191,7 @@ export function handFrame(dims: PersonDims, joints: Record<string, number> | und
   const j = (k: string): number => joints?.[k] ?? 0
   const torso = torsoFrame(dims, j)
   const shoulderRot =
-    hand === 'L' ? euler(-j('shoulderLX'), 0, -j('shoulderLZ')) : euler(-j('shoulderRX'), 0, j('shoulderRZ'))
+    hand === 'L' ? euler(-j('shoulderLX'), j('shoulderLY'), -armZ(dims, joints, 'L')) : euler(-j('shoulderRX'), 0 - j('shoulderRY'), armZ(dims, joints, 'R'))
   const shoulder = child(torso, shoulderOffset(dims, hand), shoulderRot)
   const elbow = child(shoulder, v(0, -dims.upperArmLen, 0), euler(j(hand === 'L' ? 'elbowL' : 'elbowR'), 0, 0))
   return { p: add(elbow.p, apply(elbow.r, v(0, -dims.lowerArmLen, 0))), r: elbow.r, shoulder: shoulder.p, torso: torso.r }
@@ -519,9 +520,18 @@ export function solveArmIK(
   const wrapped = Math.atan2(Math.sin(rx), Math.cos(rx))
   // Fork: a mocap bot's arms rest turned out; the channel is the turn beyond that.
   const rest = dims.mocap ? dims.mocap.rig.armRest : 0
-  return side === 'L'
+  const out: Record<string, number> = side === 'L'
     ? { shoulderLX: -wrapped, shoulderLZ: -rz - rest, elbowL: e }
     : { shoulderRX: -wrapped, shoulderRZ: rz - rest, elbowR: e }
+  // Fork (collide/): a mannequin's hanging arm adds its rest turn (skeleton.ts
+  // restTurn); four fixed-point steps take it back out of Z, so the final
+  // hand lands on the target (the turn changes slowly with Z).
+  if (dims.armRest) {
+    const zk = side === 'L' ? 'shoulderLZ' : 'shoulderRZ'
+    const z = out[zk]!
+    for (let i = 0; i < 4; i++) out[zk] = z - restTurn(dims, out, side)
+  }
+  return out
 }
 
 /* ------------------------------ in the scene ------------------------------ */
@@ -586,7 +596,7 @@ export function sanitizeHolds(entities: Entity[]): void {
 /* ------------------------- every body, one hold (fork) ------------------------- */
 
 const REFERENCE = personDims('person.man')
-const DIM_KEYS = Object.keys(REFERENCE) as Exclude<keyof PersonDims, 'mocap'>[]
+const DIM_KEYS = Object.keys(REFERENCE) as Exclude<keyof PersonDims, 'mocap' | 'sculpt' | 'armRest'>[]
 const isReference = (d: PersonDims): boolean => DIM_KEYS.every((k) => Math.abs(d[k] - REFERENCE[k]) < 1e-12)
 
 /** Barrel pitch and yaw (rad) and grip-to-shoulder distance of a shouldered gun in a pose. */
@@ -884,6 +894,10 @@ export function holdJoints(
       const from = out[k] ?? 0
       out[k] = from + (val - (fixed[k] ?? 0) - from) * reach
     }
+    // Fork (collide/): the off arm swings clear of the body, its hand on the support.
+    const posed = sumJoints(out, fixed)
+    const cleared = clearArm(dims, posed, off)
+    if (cleared !== posed) for (const a of ['X', 'Y', 'Z']) out[`shoulder${off}${a}`] = cleared[`shoulder${off}${a}`]! - (fixed[`shoulder${off}${a}`] ?? 0)
     touched = true
   }
   return touched ? out : joints

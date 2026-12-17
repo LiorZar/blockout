@@ -174,6 +174,13 @@ export interface FinalPose {
   points: Record<Effector, V3>
   frames: PoseFrames
   pose?: MocapPose
+  /** Fork (collide/): the effectors in the frames' space (entity-local; a procedural body's root not applied). */
+  local: Record<Effector, V3>
+  /** Fork (collide/): a point of the frames' space in the world, and back. */
+  world: (local: V3) => V3
+  toLocal: (world: V3) => V3
+  /** Fork (collide/): the entity's scale. */
+  scale: number
 }
 
 export function finalSampler(entity: Entity) {
@@ -192,11 +199,23 @@ export function finalSampler(entity: Entity) {
     const pose = resolve?.(input).pose
     const fallback = pose ? undefined : proceduralPose(shape, input)
     const frames = pose && m ? poseFramesOf(m, pose) : poseFrames(dims, fallback?.joints)
-    const points = pose && m ? effectorsOf(m, frames) : poseEffectors(dims, fallback?.joints)
-    for (const k of Object.keys(points) as Effector[]) {
-      const p = fallback ? vadd(qrot(qeuler(fallback.root.rotation.x, 0, 0), points[k]), fallback.root.position) : points[k]
-      points[k] = toWorld(p, st.position, st.heading, entity.transform.scale)
+    const local = pose && m ? effectorsOf(m, frames) : poseEffectors(dims, fallback?.joints)
+    const scale = entity.transform.scale
+    const tilt = fallback ? qeuler(fallback.root.rotation.x, 0, 0) : undefined
+    const untilt = fallback ? qeuler(-fallback.root.rotation.x, 0, 0) : undefined
+    const world = (q: V3): V3 => toWorld(fallback ? vadd(qrot(tilt!, q), fallback.root.position) : q, st.position, st.heading, scale)
+    const toLocal = (w: V3): V3 => {
+      const c = Math.cos(st.heading)
+      const sn = Math.sin(st.heading)
+      const dx = w.x - st.position.x
+      const dz = w.z - st.position.z
+      const q = { x: (dx * c - dz * sn) / scale, y: (w.y - st.position.y) / scale, z: (dx * sn + dz * c) / scale }
+      if (!fallback) return q
+      const r = fallback.root.position
+      return qrot(untilt!, { x: q.x - r.x, y: q.y - r.y, z: q.z - r.z })
     }
-    return { pose, frames, points }
+    const points = { ...local }
+    for (const k of Object.keys(points) as Effector[]) points[k] = world(local[k])
+    return { pose, frames, points, local, world, toLocal, scale }
   }
 }

@@ -367,7 +367,8 @@ describe('the body call is bit-identical for the old bodies', () => {
     const r = rng(42)
     for (const id of ['person.man', 'person.woman', 'person.child', 'person.elderly', 'person.mannequinMale', 'person.mannequinFemale']) {
       for (const params of [undefined, { height: 0.85, build: 1.2 }, { height: 1.15, build: 0.9 }]) {
-        const d = personDims(id, params)
+        // The rest turn of a hanging mannequin arm (arm-rest.test.ts) is the one change: off, the call is the old one.
+        const d = { ...personDims(id, params), armRest: undefined }
         expect(d.mocap).toBeUndefined()
         for (let n = 0; n < 60; n++) {
           const joints = n === 0 ? undefined : randomJoints(r)

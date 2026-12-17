@@ -19,6 +19,7 @@ import { localsOf, rechain } from './act-pose'
 import type { MocapDims, MocapPose } from './fk'
 import { qmul, qrot, qslerp, qswing, vadd, vdot, vlen, vscale, vsub, type Quat } from './quat'
 import { BONE_INDEX } from './rig'
+import { clearBotArm } from '../collide/clear-arm'
 
 const I = BONE_INDEX
 const SIDES = {
@@ -52,8 +53,11 @@ function elbowFor(S: V3, T: V3, L1: number, L2: number, out: number): { E: V3; s
   return { E: vadd(S, vadd(vscale(u, L1 * Math.cos(a)), vscale(v, L1 * Math.sin(a)))), short: Math.max(0, d - (L1 + L2)) }
 }
 
-/** The arm reaching `target` at weight w (elbow weight `we`, default w), and how far the full target is out of reach (m). */
-export function reachArmReport(m: MocapDims, pose: MocapPose, side: 'L' | 'R', target: V3, w: number, we = w): { pose: MocapPose; shortfall: number } {
+/**
+ * The arm reaching `target` at weight w (elbow weight `we`, default w), and how far the full target is out of reach (m).
+ * `clear` (collide/): the arm then swings out of the chest, waist and head (`clearBotArm`); false gives the plain IK.
+ */
+export function reachArmReport(m: MocapDims, pose: MocapPose, side: 'L' | 'R', target: V3, w: number, we = w, clear = true): { pose: MocapPose; shortfall: number } {
   const s = SIDES[side]
   const S = pose.P[s.arm]!
   const E = pose.P[s.fore]!
@@ -78,7 +82,8 @@ export function reachArmReport(m: MocapDims, pose: MocapPose, side: 'L' | 'R', t
   const local = [...from]
   local[s.arm] = qslerp(from[s.arm]!, to[s.arm]!, Math.min(1, Math.max(0, we)))
   local[s.fore] = qslerp(from[s.fore]!, to[s.fore]!, Math.min(1, Math.max(0, w)))
-  return { pose: rechain(m, pose, local), shortfall }
+  const reached = rechain(m, pose, local)
+  return { pose: clear ? clearBotArm(m, reached, side) : reached, shortfall }
 }
 
 /** The arm reaching `target` (entity-local) at weight w; see `reachArmReport`. */

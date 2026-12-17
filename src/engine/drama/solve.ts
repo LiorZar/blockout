@@ -33,6 +33,9 @@ import { route, segmentHits, solidsFor } from './clearance'
 import type { SetBox } from '../camera-clear'
 import { Path, headingOf } from '../path'
 import { personDims, toWorld } from '../skeleton'
+import { targetOutOfBody } from '../collide/clear-arm'
+import { clearSpot } from '../collide/placement'
+import type { CollisionSet } from '../collide/set'
 import type { ActingTrack, ActorMark, BlockingTake, DramaCast, DramaDoc, EmotionId, Entity, HoldSpan, ReachPoint, Scene, V3 } from '../types'
 import { XFADE, hashId, holdLive, livePhase, mulberry32, numberMarks, riseFrom, seatTop, sitOn, stepTurnTime, turnDelta, turnTo, walkTo, type Block } from './blocking'
 import { EMOTIONS, lineShape } from './emotions'
@@ -75,6 +78,8 @@ export interface DramaSolveOpts {
   solids?: SetBox[]
   acting?: boolean
   living?: boolean
+  /** Fork (collide/): the set; a standing body's start and walk ends keep out of its static pieces. */
+  collision?: CollisionSet
 }
 
 /** A walk leaving more than this off the body's facing turns on the spot first (rad). */
@@ -193,6 +198,15 @@ export function solveDrama(doc: DramaDoc, scene: Scene, fps: number, opts: Drama
     }
     report.warnings.push({ message: `${label(seat.entity)} blocked by ${hit.name}` })
   }
+  const shotAt = (t: number): string => (doc.shots.find((s) => s.start <= t + 1e-9 && t < s.start + s.duration) ?? doc.shots.at(-1))?.id ?? ''
+  /** Fork (collide/): a standing spot out of the set's pieces (moved up to 30 cm), or a warning. */
+  function placed(who: string, body: Body, at: V3, heading: number, t: number, ignore?: string, ok?: (p: V3) => boolean): V3 {
+    if (!opts.collision) return at
+    const spot = clearSpot(opts.collision, body, at, heading, new Set(ignore ? [ignore] : []), ok)
+    if ('overlapCm' in spot) report.warnings.push({ message: `${who} stands ${spot.overlapCm.toFixed(1)} cm into ${spot.piece} at ${shotAt(t)}` })
+    else if ('piece' in spot) report.did.push(`Moved ${who} ${spot.moved.toFixed(2)} m to clear ${spot.piece}`)
+    return spot.at
+  }
 
   // The performers.
   const perfs = new Map<string, Perf>()
@@ -213,7 +227,7 @@ export function solveDrama(doc: DramaDoc, scene: Scene, fps: number, opts: Drama
     if (!clips && body.assetId.startsWith('person.mocap')) report.did.push(`${c.who}: library unavailable, using the mannequin fallback`)
     if (clips && !mocapClip('idle')) throw new Error(`cast[${doc.cast.indexOf(c)}]: missing idle clip`)
     if (clips && !mocapClip('walk')) report.did.push(`${c.who}: using the procedural walk fallback`)
-    const pos = { x: c.start.x, y: 0, z: c.start.z }
+    const pos = seat ? { x: c.start.x, y: 0, z: c.start.z } : placed(c.who, body, { x: c.start.x, y: 0, z: c.start.z }, c.start.heading, 0)
     const start: Pose = seat ? { pos: seatedAt(seat, body) ?? pos, heading: seat.heading, posture: 'sit', seat } : { pos, heading: c.start.heading, posture: c.posture }
     const seed = (doc.seed ^ hashId(roleKey(c))) >>> 0
     perfs.set(c.who, { who: c.who, id, cast: c, body, clips, start, segs: [], free: 0, phase: 0, emotions: [], acting: { seed, posture: [], gestures: [], beats: [], looks: [], reaches: [] }, holding: new Map(), variants: new Map() })
@@ -365,7 +379,15 @@ export function solveDrama(doc: DramaDoc, scene: Scene, fps: number, opts: Drama
     if (from.posture === 'sit' || dist(from.pos, to) < 0.05) return s
     const pad = radius(p)
     const solids = boxes.filter((b) => b.entityId !== seatId && !segmentHits(b, from.pos, from.pos, pad))
-    const path = route(solids, from.pos, to, pad)
+    let path = route(solids, from.pos, to, pad)
+    if (opts.collision && 'via' in path) {
+      const last = path.via.at(-1) ?? from.pos
+      const spot = placed(p.who, p.body, to, headingOf({ x: to.x - last.x, y: 0, z: to.z - last.z }), t, seatId, (q) => 'via' in route(solids, from.pos, q, pad))
+      if (spot !== to) {
+        to = spot
+        path = route(solids, from.pos, to, pad)
+      }
+    }
     if (!('via' in path)) {
       report.warnings.push({ beat: beat?.line, message: `${p.who} cannot reach the mark past ${path.obstacle.name}` })
       return s
@@ -487,6 +509,12 @@ export function solveDrama(doc: DramaDoc, scene: Scene, fps: number, opts: Drama
       r.in = 0.45
       r.out = 0.4
     }
+    // Fork (collide/): a target inside the body is moved out at play time (apply.ts); say so.
+    const goal = p.acting.reaches.at(-1)!.grip ?? at
+    const there = toLocalXZ(pose, goal)
+    const k = p.body.scale ?? 1
+    const moved = pose.posture === 'stand' ? targetOutOfBody(personDims(p.body.assetId, p.body.params), {}, { x: there.x / k, y: (goal.y - pose.pos.y) / k, z: there.z / k }).shift * k : 0
+    if (moved > 0.005) report.did.push(`${p.who}'s ${side === 'L' ? 'left' : 'right'} reach moved ${moved.toFixed(2)} m out of the body at ${t.toFixed(2)} s`)
     return side
   }
 

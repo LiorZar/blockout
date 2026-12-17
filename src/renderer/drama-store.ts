@@ -13,13 +13,15 @@
 import { setBoxes } from './camera-view'
 import { dramaSolids, dramaSupports, framingIssues } from './drama-geometry'
 import { checkMotion, checkMotionSteps, type MotionReport } from '@engine/drama/check'
+import type { CollisionSet } from '@engine/collide/set'
+import { collisionSet } from './collision-set'
 import { validateScript } from '@engine/drama/script'
 import { dramaEntityId } from '@engine/drama/solve'
 import { solveDramaMemo } from '@engine/drama/solve-memo'
 import type { DramaReport, DramaSolution, DramaSolveOpts } from '@engine/drama/solve'
 import { newId } from '@engine/ids'
 import { dramaScene, prepareDrama } from './drama-bindings'
-import type { DramaDoc, DramaScript, ProjectDoc, Scene } from '@engine/types'
+import type { DramaDoc, DramaScript, ProjectDoc, Scene, Shot } from '@engine/types'
 
 export interface StageDramaResult {
   dramaId: string
@@ -64,12 +66,17 @@ export function checksOf(sc: Scene, doc: DramaDoc) {
   })
 }
 
+/** Fork (collide/): the set a shot's take is checked against. */
+function setOf(sc: Scene, shot: Shot): CollisionSet {
+  return collisionSet(sc, sc.blocking.find((b) => b.id === shot.blockingTakeId) ?? sc.blocking[0])
+}
+
 function unavailable(shotId: string): MotionReport {
   return { shotId, pass: false, status: 'unavailable', metrics: [], note: 'Missing drama shot ' + shotId }
 }
 
 function metricsOf(sc: Scene, doc: DramaDoc): MotionReport[] {
-  return checksOf(sc, doc).map((c) => c.shot ? checkMotion(sc, c.shot, c.lines, c.shot.fps) : unavailable(c.shotId))
+  return checksOf(sc, doc).map((c) => c.shot ? checkMotion(sc, c.shot, c.lines, c.shot.fps, { collision: setOf(sc, c.shot) }) : unavailable(c.shotId))
 }
 
 /**
@@ -84,7 +91,7 @@ export async function dramaMetricsAsync(sc: Scene, doc: DramaDoc, slice = 6): Pr
       out.push(unavailable(c.shotId))
       continue
     }
-    const steps = checkMotionSteps(sc, c.shot, c.lines, c.shot.fps)
+    const steps = checkMotionSteps(sc, c.shot, c.lines, c.shot.fps, { collision: setOf(sc, c.shot) })
     for (let n = 1; ; n++) {
       const r = steps.next()
       if (r.done) {
@@ -117,7 +124,8 @@ function stage(api: DramaStoreApi, scene: Scene, input: DramaScript, check: bool
   const doc: DramaDoc = { ...script, id: old?.id ?? newId('drama'), shotIds: {}, bindings: undefined, takeIds: undefined, setIds: undefined }
   const sc = prepareDrama(scene, doc, old)
   const proposed = dramaScene(sc, doc)
-  const sol = solveDramaMemo(doc, proposed, FPS, { supports: dramaSupports(proposed), solids: dramaSolids(proposed), ...opts })
+  const set = collisionSet(proposed, undefined)
+  const sol = solveDramaMemo(doc, proposed, FPS, { supports: dramaSupports(proposed), solids: dramaSolids(proposed, set), collision: set, ...opts })
   write(sc, doc, sol)
   sc.dramas = old ? sc.dramas!.map((d) => d.id === old.id ? doc : d) : [...(sc.dramas ?? []), doc]
   let written = false
@@ -142,6 +150,7 @@ export function deleteDramaIn(api: DramaStoreApi, dramaId: string): void {
 export async function dramaResult(scene: Scene, dramaId: string): Promise<{ drama: DramaDoc; entityIds: Record<string, string>; report: StageDramaResult['report'] }> {
   const doc = scene.dramas?.find((x) => x.id === dramaId)
   if (!doc) throw new Error(`no drama "${dramaId}" in this scene.`)
-  const sol = solveDramaMemo(doc, dramaScene(scene, doc), FPS, { supports: dramaSupports(scene), solids: dramaSolids(scene) })
+  const set = collisionSet(dramaScene(scene, doc), undefined)
+  const sol = solveDramaMemo(doc, dramaScene(scene, doc), FPS, { supports: dramaSupports(scene), solids: dramaSolids(scene, set), collision: set })
   return { drama: structuredClone(doc), entityIds: sol.entityIds, report: { ...sol.report, metrics: await dramaMetricsAsync(scene, doc) } }
 }

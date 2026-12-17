@@ -33,7 +33,7 @@
   {
     "name": "add_entity",
     "title": "Place something",
-    "description": "Place a new entity on the ground. x/z in meters (+X right, -Z away); rotationDeg turns counter-clockwise seen from above: 0 faces -Z, 90 faces -X. A labelled entity gets its own colour automatically so the video model can tell people apart. Returns the new entity id and its colour.",
+    "description": "Place a new entity on the ground. x/z in meters (+X right, -Z away); rotationDeg turns counter-clockwise seen from above: 0 faces -Z, 90 faces -X. A labelled entity gets its own colour automatically so the video model can tell people apart. Returns the new entity id and its colour. A person placed 1 cm or deeper into a set piece (in its rest pose, as check_motion judges it) also returns `warning`: \"<label> stands 2.4 cm into <piece>\"; nothing is moved.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -73,7 +73,7 @@
   {
     "name": "move_entity",
     "title": "Move something",
-    "description": "Reposition an existing entity. Omitted fields are left unchanged.",
+    "description": "Reposition an existing entity. Omitted fields are left unchanged. A person placed 1 cm or deeper into a set piece (in its rest pose, as check_motion judges it) also returns `warning`: \"<label> stands 2.4 cm into <piece>\"; nothing is moved.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -199,7 +199,7 @@
   {
     "name": "add_actor_mark",
     "title": "Add an actor mark",
-    "description": "Drop a timeline mark for an actor entity: at time t (seconds) the actor is at x,z. Chain marks to choreograph a walk. gait sets the movement style between marks. handle and via curve the path into and through the mark.",
+    "description": "Drop a timeline mark for an actor entity: at time t (seconds) the actor is at x,z. Chain marks to choreograph a walk. gait sets the movement style between marks. handle and via curve the path into and through the mark. A person placed 1 cm or deeper into a set piece (in its rest pose, as check_motion judges it) also returns `warning`: \"<label> stands 2.4 cm into <piece>\"; nothing is moved.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -2064,7 +2064,7 @@
   {
     "name": "stage_drama",
     "title": "Stage a drama",
-    "description": "Stage a drama scene from a drama script as one continuous performance: walks that step and ease in and out, turns, sits and rises on the scene's seats, living holds that breathe, listeners looking at the speaker, the speaker gesturing on some phrases, nods, emphasis on CAPITAL words, posture from the line tags' emotions, hands on shoulders, props taken, sipped and put down. Each storyboard shot becomes a Blockout shot (owned by ID, with a unique display name) on its own take, a window into the same performance, so cuts match. Missing cast spawn as mocap bots. Returns { dramaId, entityIds (role to ID), shots, report } with the director's notes, warnings and the motion check of every shot. A beat that doesn't parse is an error naming its line and word, and nothing changes.",
+    "description": "Stage a drama scene from a drama script as one continuous performance: walks that step and ease in and out, turns, sits and rises on the scene's seats, living holds that breathe, listeners looking at the speaker, the speaker gesturing on some phrases, nods, emphasis on CAPITAL words, posture from the line tags' emotions, hands on shoulders, props taken, sipped and put down. Each storyboard shot becomes a Blockout shot (owned by ID, with a unique display name) on its own take, a window into the same performance, so cuts match. Missing cast spawn as mocap bots. Returns { dramaId, entityIds (role to ID), shots, report } with the director's notes, warnings and the motion check of every shot. A beat that doesn't parse is an error naming its line and word, and nothing changes. A standing cast member's start or walk end that is 1 cm or deeper into a set piece moves to the nearest clear spot within 30 cm (report.did \"Moved <who> 0.12 m to clear <piece>\"), or stays with a warning (\"<who> stands 2.4 cm into <piece> at <shot>\").",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -2160,7 +2160,7 @@
   {
     "name": "check_motion",
     "title": "Check the motion",
-    "description": "The natural-motion check of a shot: nobody still over 0.5 s, listeners on the speaker (20°, 70 % of each line, after 0.4 s), head yaw/pitch changes at most 192°/s (8° per frame at 24 fps, scaled by export fps), no one-frame pops (pelvis 3 cm, hands 8 cm), planted feet sliding at most 3 cm, reaching hands within 2 cm, walks of 1 m or more at 1.1–1.5 m/s easing 0.5 s in and out, and no glides. With dramaId, every shot of that drama and the looks from its lines; with shotId alone, that shot without the looks. Returns a report per shot, each metric's worst value against its limit and where.",
+    "description": "The natural-motion check of a shot: nobody still over 0.5 s, listeners on the speaker (20°, 70 % of each line, after 0.4 s), head yaw/pitch changes at most 192°/s (8° per frame at 24 fps, scaled by export fps), no one-frame pops (pelvis 3 cm, hands 8 cm), planted feet sliding at most 3 cm, reaching hands within 2 cm, walks of 1 m or more at 1.1–1.5 m/s easing 0.5 s in and out, no glides, no arm in its own torso or head (self: 1.5 cm, any point within 10 cm of the pelvis–chest line, hands crossed over 10 cm; a forearm grazing the hip is a warning), and no body or moving prop 1 cm or more into the set (collision; a sitting body's seat is expected contact, bodies touching each other are reported, not failed). With dramaId, every shot of that drama and the looks from its lines; with shotId alone, that shot without the looks. Returns a report per shot, each metric's worst value against its limit and where.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -2182,7 +2182,7 @@
   {
     "name": "apply_floor_plan",
     "title": "Build the set from a floor plan",
-    "description": "Build a floor plan drawn in the floor-plan editor into the active scene, in one undo step. Walls become set walls with their doors, arches and windows cut out; chairs, stools, benches, sofas and armchairs become catalog seats; other pieces become labelled grey blocks; each cast member becomes a person (or the item's asset) with its path as walking marks at 1.4 m/s in the master take; each camera becomes its own shot with its lens, sensor, aspect, height, tilt and drawn move as camera marks and its shot words as notes. Re-applying updates what the plan built, removes what left it and never touches anything else. Lens is clamped to 8–400 mm and tilt to ±89.9° (get_floor_plan keeps the plan's values). Returns {entities, walls, cast, shots, warnings}.",
+    "description": "Build a floor plan drawn in the floor-plan editor into the active scene, in one undo step. Walls become set walls with their doors, arches and windows cut out; chairs, stools, benches, sofas and armchairs become catalog seats; other pieces become labelled grey blocks; each cast member becomes a person (or the item's asset) with its path as walking marks at 1.4 m/s in the master take; each camera becomes its own shot with its lens, sensor, aspect, height, tilt and drawn move as camera marks and its shot words as notes. Re-applying updates what the plan built, removes what left it and never touches anything else. Lens is clamped to 8–400 mm and tilt to ±89.9° (get_floor_plan keeps the plan's values). Returns {entities, walls, cast, shots, warnings}. A cast member whose start or end is 1 cm or deeper into a set piece adds a warning (\"<label> stands 2.4 cm into <piece>\"); nothing is moved.",
     "inputSchema": {
       "type": "object",
       "properties": {

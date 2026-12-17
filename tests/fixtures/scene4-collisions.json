@@ -1,0 +1,895 @@
+{
+ "entities": [
+  {
+   "id": "char-akila",
+   "assetId": "person.mocapMale",
+   "params": {
+    "height": 0.9444,
+    "build": 0.85
+   },
+   "transform": {
+    "position": {
+     "x": 0.7,
+     "y": 0,
+     "z": -1
+    },
+    "rotationY": 0.0,
+    "scale": 1
+   }
+  },
+  {
+   "id": "char-agatha",
+   "assetId": "person.mocapFemale",
+   "params": {
+    "height": 1.0294,
+    "build": 0.96
+   },
+   "transform": {
+    "position": {
+     "x": -8.75,
+     "y": 0,
+     "z": 1.55
+    },
+    "rotationY": -2.450442,
+    "scale": 1
+   }
+  },
+  {
+   "id": "seat-akila",
+   "assetId": "furniture.chair",
+   "params": {},
+   "transform": {
+    "position": {
+     "x": 0.7,
+     "y": 0,
+     "z": -1.05
+    },
+    "rotationY": 0.0,
+    "scale": 1
+   }
+  },
+  {
+   "id": "prop-anvil",
+   "assetId": "custom.anvil",
+   "params": {},
+   "transform": {
+    "position": {
+     "x": 3.6,
+     "y": 0.55,
+     "z": -1.7
+    },
+    "rotationY": 0.0,
+    "scale": 1
+   }
+  },
+  {
+   "id": "prop-pipe",
+   "assetId": "custom.akilaPipe",
+   "params": {},
+   "transform": {
+    "position": {
+     "x": 0.65,
+     "y": 0.8324,
+     "z": -1.55
+    },
+    "rotationY": 1.570796,
+    "scale": 1
+   }
+  },
+  {
+   "id": "prop-awl",
+   "assetId": "custom.carvingAwl",
+   "params": {},
+   "transform": {
+    "position": {
+     "x": 0.95,
+     "y": 0.832,
+     "z": -1.6
+    },
+    "rotationY": 1.570796,
+    "scale": 1
+   }
+  },
+  {
+   "id": "prop-pouch",
+   "assetId": "custom.leatherPouch",
+   "params": {},
+   "transform": {
+    "position": {
+     "x": 0.7,
+     "y": -5.0,
+     "z": -1.05
+    },
+    "rotationY": 0.0,
+    "scale": 1
+   }
+  },
+  {
+   "id": "prop-stone",
+   "assetId": "custom.obsidianStone",
+   "params": {},
+   "transform": {
+    "position": {
+     "x": 0.7,
+     "y": -5.0,
+     "z": -1.05
+    },
+    "rotationY": 0.0,
+    "scale": 1
+   }
+  },
+  {
+   "id": "prop-box",
+   "assetId": "custom.braceletBox",
+   "params": {},
+   "transform": {
+    "position": {
+     "x": 1.97,
+     "y": 1.54,
+     "z": 3.95
+    },
+    "rotationY": 0.0,
+    "scale": 1
+   }
+  },
+  {
+   "id": "set-chair",
+   "assetId": "custom.ladderChair",
+   "params": {},
+   "transform": {
+    "position": {
+     "x": 0.7,
+     "y": 0,
+     "z": -1.05
+    },
+    "rotationY": 0.0,
+    "scale": 1
+   }
+  }
+ ],
+ "cases": {
+  "N1": {
+   "t": 0,
+   "cast": {
+    "char-akila": {
+     "x": 0.68,
+     "z": -0.78,
+     "rot": -1.710422666954443
+    },
+    "char-agatha": {
+     "x": 1.66,
+     "z": -0.66,
+     "rot": -4.258603374866164
+    },
+    "prop-pouch": {
+     "x": 1.05,
+     "y": 0.85,
+     "z": -1.5,
+     "rot": 0.0
+    }
+   },
+   "props": {
+    "prop-pouch": {
+     "x": 1.05,
+     "y": 0.85,
+     "z": -1.43,
+     "rot": -0.0
+    },
+    "prop-pipe": {
+     "x": 1.3,
+     "y": 0.8324,
+     "z": -1.45,
+     "rot": -4.71238898038469
+    }
+   },
+   "acting": {
+    "char-akila": {
+     "seed": 7,
+     "posture": [
+      {
+       "from": -10,
+       "to": 100,
+       "emotion": "happy",
+       "weight": 1
+      }
+     ],
+     "looks": [
+      {
+       "from": -10,
+       "to": 100,
+       "target": {
+        "point": {
+         "x": 1.62,
+         "y": 1.62,
+         "z": -0.44
+        }
+       },
+       "lag": 0,
+       "style": "hold"
+      }
+     ]
+    },
+    "char-agatha": {
+     "seed": 7,
+     "posture": [
+      {
+       "from": -10,
+       "to": 100,
+       "emotion": "happy",
+       "weight": 1
+      }
+     ],
+     "looks": [
+      {
+       "from": -10,
+       "to": 100,
+       "target": {
+        "point": {
+         "x": 0.69,
+         "y": 1.58,
+         "z": -0.4
+        }
+       },
+       "lag": 0,
+       "style": "hold"
+      }
+     ]
+    }
+   },
+   "holds": {}
+  },
+  "N2": {
+   "t": 0,
+   "cast": {
+    "char-akila": {
+     "x": 0.68,
+     "z": -0.78,
+     "rot": -1.710422666954443
+    },
+    "char-agatha": {
+     "x": 1.66,
+     "z": -0.66,
+     "rot": -4.258603374866164
+    },
+    "prop-pouch": {
+     "x": 1.05,
+     "y": 0.85,
+     "z": -1.5,
+     "rot": 0.0
+    }
+   },
+   "props": {
+    "prop-pouch": {
+     "x": 1.05,
+     "y": 0.85,
+     "z": -1.43,
+     "rot": -0.0
+    },
+    "prop-pipe": {
+     "x": 1.3,
+     "y": 0.8324,
+     "z": -1.45,
+     "rot": -4.71238898038469
+    },
+    "set-chair": {
+     "x": -0.52,
+     "y": 0,
+     "z": -1.04,
+     "rot": -0.3141592653589793
+    }
+   },
+   "acting": {
+    "char-akila": {
+     "seed": 7,
+     "posture": [
+      {
+       "from": -10,
+       "to": 100,
+       "emotion": "happy",
+       "weight": 1
+      }
+     ],
+     "looks": [
+      {
+       "from": -10,
+       "to": 100,
+       "target": {
+        "point": {
+         "x": 1.62,
+         "y": 1.62,
+         "z": -0.44
+        }
+       },
+       "lag": 0,
+       "style": "hold"
+      }
+     ]
+    },
+    "char-agatha": {
+     "seed": 7,
+     "posture": [
+      {
+       "from": -10,
+       "to": 100,
+       "emotion": "happy",
+       "weight": 1
+      }
+     ],
+     "looks": [
+      {
+       "from": -10,
+       "to": 100,
+       "target": {
+        "point": {
+         "x": 0.69,
+         "y": 1.58,
+         "z": -0.4
+        }
+       },
+       "lag": 0,
+       "style": "hold"
+      }
+     ]
+    }
+   },
+   "holds": {}
+  },
+  "N3": {
+   "t": 0,
+   "cast": {
+    "char-akila": {
+     "x": -0.85,
+     "z": 1.05,
+     "rot": -1.710422666954443
+    },
+    "char-agatha": {
+     "x": 1.66,
+     "z": -0.66,
+     "rot": -4.258603374866164
+    },
+    "prop-pouch": {
+     "x": 1.05,
+     "y": 0.85,
+     "z": -1.5,
+     "rot": 0.0
+    }
+   },
+   "props": {
+    "prop-pouch": {
+     "x": 1.05,
+     "y": 0.85,
+     "z": -1.43,
+     "rot": -0.0
+    },
+    "prop-pipe": {
+     "x": 1.3,
+     "y": 0.8324,
+     "z": -1.45,
+     "rot": -4.71238898038469
+    },
+    "set-chair": {
+     "x": -0.52,
+     "y": 0,
+     "z": -1.04,
+     "rot": -0.3141592653589793
+    }
+   },
+   "acting": {
+    "char-akila": {
+     "seed": 7,
+     "posture": [
+      {
+       "from": -10,
+       "to": 100,
+       "emotion": "happy",
+       "weight": 1
+      }
+     ],
+     "looks": [
+      {
+       "from": -10,
+       "to": 100,
+       "target": {
+        "point": {
+         "x": 1.62,
+         "y": 1.62,
+         "z": -0.44
+        }
+       },
+       "lag": 0,
+       "style": "hold"
+      }
+     ]
+    },
+    "char-agatha": {
+     "seed": 7,
+     "posture": [
+      {
+       "from": -10,
+       "to": 100,
+       "emotion": "happy",
+       "weight": 1
+      }
+     ],
+     "looks": [
+      {
+       "from": -10,
+       "to": 100,
+       "target": {
+        "point": {
+         "x": 0.69,
+         "y": 1.58,
+         "z": -0.4
+        }
+       },
+       "lag": 0,
+       "style": "hold"
+      }
+     ]
+    }
+   },
+   "holds": {}
+  },
+  "N4": {
+   "t": 0,
+   "cast": {
+    "char-akila": {
+     "x": 0.4,
+     "z": -1.05,
+     "rot": -1.2217304763960306
+    },
+    "char-agatha": {
+     "x": 1.15,
+     "z": -0.85,
+     "rot": -4.974188368183839
+    }
+   },
+   "props": {
+    "prop-box": {
+     "x": 0.87,
+     "y": 0.85,
+     "z": -2.02,
+     "rot": -1.5707963267948966
+    },
+    "prop-anvil": {
+     "x": -7.2,
+     "y": 0.55,
+     "z": 2.5,
+     "rot": -0.0
+    },
+    "prop-pipe": {
+     "x": 0.68,
+     "y": 1.05,
+     "z": -1.24,
+     "rot": -0.4363323129985824
+    }
+   },
+   "acting": {
+    "char-akila": {
+     "seed": 7,
+     "posture": [
+      {
+       "from": -10,
+       "to": 100,
+       "emotion": "calm",
+       "weight": 1,
+       "lean": 0.25
+      }
+     ],
+     "looks": [
+      {
+       "from": -10,
+       "to": 100,
+       "target": {
+        "point": {
+         "x": 0.65,
+         "y": 1.05,
+         "z": -1.3
+        }
+       },
+       "lag": 0,
+       "style": "hold"
+      }
+     ],
+     "reaches": [
+      {
+       "from": -10,
+       "to": 100,
+       "hand": "R",
+       "target": {
+        "entityId": "char-akila",
+        "point": "grip"
+       },
+       "in": 0.05,
+       "out": 0.05,
+       "grip": {
+        "x": 0.64,
+        "y": 1.04,
+        "z": -1.24
+       }
+      }
+     ]
+    },
+    "char-agatha": {
+     "seed": 7,
+     "posture": [
+      {
+       "from": -10,
+       "to": 100,
+       "emotion": "calm",
+       "weight": 1
+      }
+     ],
+     "looks": [
+      {
+       "from": -10,
+       "to": 100,
+       "target": {
+        "point": {
+         "x": 0.4,
+         "y": 1.35,
+         "z": -1.05
+        }
+       },
+       "lag": 0,
+       "style": "hold"
+      }
+     ]
+    }
+   },
+   "holds": {}
+  },
+  "N5": {
+   "t": 0,
+   "cast": {
+    "char-akila": {
+     "x": 0.7,
+     "z": -0.97,
+     "rot": -0.0,
+     "pose": "sit"
+    },
+    "char-agatha": {
+     "x": -8.75,
+     "z": 1.55,
+     "rot": -2.450442269800039
+    }
+   },
+   "props": {},
+   "acting": {
+    "char-akila": {
+     "seed": 7,
+     "posture": [
+      {
+       "from": -10,
+       "to": 100,
+       "emotion": "calm",
+       "weight": 1,
+       "lean": 0.2
+      }
+     ],
+     "looks": [
+      {
+       "from": -10,
+       "to": 100,
+       "target": {
+        "point": {
+         "x": 0.72,
+         "y": 0.94,
+         "z": -1.43
+        }
+       },
+       "lag": 0,
+       "style": "hold"
+      }
+     ],
+     "reaches": [
+      {
+       "from": -10,
+       "to": 100,
+       "hand": "L",
+       "target": {
+        "entityId": "char-akila",
+        "point": "grip"
+       },
+       "in": 0.05,
+       "out": 0.05,
+       "grip": {
+        "x": 0.64,
+        "y": 0.95,
+        "z": -1.42
+       }
+      },
+      {
+       "from": -10,
+       "to": 100,
+       "hand": "R",
+       "target": {
+        "entityId": "char-akila",
+        "point": "grip"
+       },
+       "in": 0.05,
+       "out": 0.05,
+       "grip": {
+        "x": 0.8,
+        "y": 0.97,
+        "z": -1.37
+       }
+      }
+     ]
+    }
+   },
+   "holds": {
+    "prop-pipe": {
+     "by": "char-akila",
+     "hand": "L"
+    },
+    "prop-awl": {
+     "by": "char-akila",
+     "hand": "R"
+    }
+   }
+  },
+  "S51neg": {
+   "t": 0,
+   "cast": {
+    "char-akila": {
+     "x": 0.2,
+     "z": -0.5,
+     "rot": -1.9198621771937625
+    },
+    "char-agatha": {
+     "x": 1.4,
+     "z": -0.1,
+     "rot": -4.1887902047863905
+    }
+   },
+   "props": {
+    "prop-box": {
+     "x": 0.87,
+     "y": 0.85,
+     "z": -2,
+     "rot": -1.5707963267948966
+    },
+    "prop-anvil": {
+     "x": -7.2,
+     "y": 0.55,
+     "z": 2.5,
+     "rot": -0.0
+    },
+    "set-chair": {
+     "x": -0.52,
+     "y": 0,
+     "z": -1.04,
+     "rot": -0.3141592653589793
+    }
+   },
+   "acting": {
+    "char-akila": {
+     "seed": 7,
+     "posture": [
+      {
+       "from": -10,
+       "to": 100,
+       "emotion": "calm",
+       "weight": 1,
+       "lean": 0.2
+      }
+     ],
+     "looks": [
+      {
+       "from": -10,
+       "to": 100,
+       "target": {
+        "point": {
+         "x": 1.4,
+         "y": 1.58,
+         "z": -0.1
+        }
+       },
+       "lag": 0,
+       "style": "hold"
+      }
+     ],
+     "reaches": [
+      {
+       "from": -10,
+       "to": 100,
+       "hand": "L",
+       "target": {
+        "entityId": "char-akila",
+        "point": "grip"
+       },
+       "in": 0.05,
+       "out": 0.05,
+       "grip": {
+        "x": 0.3,
+        "y": 1.6,
+        "z": -0.5
+       }
+      },
+      {
+       "from": -10,
+       "to": 100,
+       "hand": "R",
+       "target": {
+        "entityId": "char-akila",
+        "point": "grip"
+       },
+       "in": 0.05,
+       "out": 0.05,
+       "grip": {
+        "x": 0.29,
+        "y": 1.6,
+        "z": -0.42
+       }
+      }
+     ]
+    },
+    "char-agatha": {
+     "seed": 7,
+     "posture": [
+      {
+       "from": -10,
+       "to": 100,
+       "emotion": "calm",
+       "weight": 1
+      }
+     ],
+     "looks": [
+      {
+       "from": -10,
+       "to": 100,
+       "target": {
+        "point": {
+         "x": 0.2,
+         "y": 1.56,
+         "z": -0.5
+        }
+       },
+       "lag": 0,
+       "style": "hold"
+      }
+     ]
+    }
+   },
+   "holds": {}
+  },
+  "S64": {
+   "t": 0,
+   "cast": {
+    "char-akila": {
+     "x": 0.1,
+     "z": -0.95,
+     "rot": -1.4835298641951802
+    },
+    "char-agatha": {
+     "x": 1.1,
+     "z": -0.9,
+     "rot": -5.061454830783556
+    }
+   },
+   "props": {
+    "prop-box": {
+     "x": 0.87,
+     "y": 0.85,
+     "z": -2.02,
+     "rot": -1.5707963267948966
+    },
+    "prop-anvil": {
+     "x": -7.2,
+     "y": 0.55,
+     "z": 2.5,
+     "rot": -0.0
+    },
+    "prop-pipe": {
+     "x": -9,
+     "y": 0.5,
+     "z": 0,
+     "rot": -0.0
+    },
+    "set-chair": {
+     "x": -0.52,
+     "y": 0,
+     "z": -1.04,
+     "rot": -0.3141592653589793
+    },
+    "prop-awl": {
+     "x": 0.48,
+     "y": 0.832,
+     "z": -1.55,
+     "rot": -4.71238898038469
+    }
+   },
+   "acting": {
+    "char-akila": {
+     "seed": 7,
+     "posture": [
+      {
+       "from": -10,
+       "to": 100,
+       "emotion": "calm",
+       "weight": 1,
+       "lean": 0.2
+      }
+     ],
+     "looks": [
+      {
+       "from": -10,
+       "to": 100,
+       "target": {
+        "point": {
+         "x": 1.1,
+         "y": 1.58,
+         "z": -0.9
+        }
+       },
+       "lag": 0,
+       "style": "hold"
+      }
+     ]
+    },
+    "char-agatha": {
+     "seed": 7,
+     "posture": [
+      {
+       "from": -10,
+       "to": 100,
+       "emotion": "calm",
+       "weight": 1
+      }
+     ],
+     "looks": [
+      {
+       "from": -10,
+       "to": 100,
+       "target": {
+        "point": {
+         "x": 0.1,
+         "y": 1.56,
+         "z": -1.15
+        }
+       },
+       "lag": 0,
+       "style": "hold"
+      }
+     ],
+     "reaches": [
+      {
+       "from": -10,
+       "to": 100,
+       "hand": "L",
+       "target": {
+        "entityId": "char-agatha",
+        "point": "grip"
+       },
+       "in": 0.05,
+       "out": 0.05,
+       "grip": {
+        "x": 0.757,
+        "y": 1.24,
+        "z": -0.951
+       }
+      },
+      {
+       "from": -10,
+       "to": 100,
+       "hand": "R",
+       "target": {
+        "entityId": "char-agatha",
+        "point": "grip"
+       },
+       "in": 0.05,
+       "out": 0.05,
+       "grip": {
+        "x": 0.804,
+        "y": 1.24,
+        "z": -1.082
+       }
+      }
+     ]
+    }
+   },
+   "holds": {}
+  }
+ }
+}

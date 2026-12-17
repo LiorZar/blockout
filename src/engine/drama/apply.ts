@@ -6,6 +6,7 @@ import { GAITS } from '../gaits'
 import { smoothstep } from '../easing'
 import { personDims, poseEffectors, toWorld, type PersonDims } from '../skeleton'
 import { solveArmIK } from '../weapons'
+import { clearArm, targetOutOfBody } from '../collide/clear-arm'
 import type { ActState, BlockingTake, EntityState, Scene, V3 } from '../types'
 import { actingAt, reachesInto, zeroAct, type LookMemo } from './acting'
 import { GRIP_UP } from './holds'
@@ -39,9 +40,11 @@ function reachJoints(dims: PersonDims, joints: Record<string, number>, act: ActS
   for (const side of ['L', 'R'] as const) {
     const r = act.reach?.[side]
     if (!r || !(r.w > 0)) continue
-    const ik = solveArmIK(dims, out, side, r.target)
+    // Fork (collide/): a target inside the body moves out first; the blended arm then swings clear of it.
+    const ik = solveArmIK(dims, out, side, targetOutOfBody(dims, out, r.target).target)
     out = { ...out }
     for (const [k, v] of Object.entries(ik)) out[k] = (out[k] ?? 0) + (v - (out[k] ?? 0)) * r.w
+    out = clearArm(dims, out, side)
   }
   return out
 }

@@ -108,7 +108,9 @@ export function steadyArm(person: THREE.Object3D, side: Hand, overrides: Record<
   const elbow = person.getObjectByName(side === 'L' ? 'elbowL' : 'elbowR')
   if (!shoulder || !elbow) return
   const ov = (k: string): number => overrides?.[k] ?? 0
-  if (side === 'L') shoulder.rotation.set(-ov('shoulderLX'), 0, -ov('shoulderLZ'))
-  else shoulder.rotation.set(-ov('shoulderRX'), 0, ov('shoulderRZ'))
+  // Fork (collide/): a mannequin's hanging arm keeps its rest turn (builders.ts).
+  const rest = (person.userData.armRest as ((side: Hand, overrides: Record<string, number> | undefined) => number) | undefined)?.(side, overrides) ?? 0
+  if (side === 'L') shoulder.rotation.set(-ov('shoulderLX'), ov('shoulderLY'), -ov('shoulderLZ') - rest)
+  else shoulder.rotation.set(-ov('shoulderRX'), 0 - ov('shoulderRY'), ov('shoulderRZ') + rest)
   elbow.rotation.set(ov(side === 'L' ? 'elbowL' : 'elbowR'), 0, 0)
 }

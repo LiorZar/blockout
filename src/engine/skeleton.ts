@@ -18,6 +18,7 @@
  */
 
 import { assetSpec } from './assets'
+import { armRestOf } from './collide/arm-rest'
 import { botEffectors, botFrames } from './mocap/clip'
 import { type MocapDims } from './mocap/fk'
 import { mocapDims, mocapStandIn } from './mocap/registry'
@@ -43,6 +44,10 @@ export interface PersonDims {
   baseLean: number
   /** A mocap bot (fork, mocap/): its fitted rig; `poseFrames` / `poseEffectors` pose it. */
   mocap?: MocapDims
+  /** A studio mannequin (fork, collide/): which sculpt, at what clamped build. */
+  sculpt?: { female: boolean; build: number }
+  /** Fork (collide/): the outward turn (rad) a mannequin's hanging arm takes to keep its forearm and hand off the hips. */
+  armRest?: number
 }
 
 export type Effector =
@@ -96,7 +101,7 @@ export function personDims(assetId: string, params?: Record<string, number | str
     const mLegLen = H * 0.51
     const mTorsoLen = H - mLegLen - headR * 2 - (0.08 + 0.06) * s
     const upperLegLen = H * 0.235
-    return {
+    const d: PersonDims = {
       H,
       s,
       legLen: mLegLen,
@@ -110,8 +115,10 @@ export function personDims(assetId: string, params?: Record<string, number | str
       lowerArmLen: H * 0.195,
       upperLegLen,
       lowerLegLen: mLegLen - upperLegLen,
-      baseLean: 0
+      baseLean: 0,
+      sculpt: { female: assetId === 'person.mannequinFemale', build: buildMul }
     }
+    return { ...d, armRest: armRestOf(d) }
   }
   const bodyW = 0.34 * s * buildMul
   return {
@@ -156,7 +163,28 @@ function mul(a: M3, b: M3): M3 {
 }
 
 /** three.js Euler 'XYZ': R = Rx(x) · Ry(y) · Rz(z). */
-function euler(x: number, y: number, z: number): M3 {
+/**
+ * Fork (collide/): the outward turn a mannequin's hanging arm adds to its
+ * shoulder Z: `armRest` while the arm hangs, fading out as it is posed (gone
+ * once its largest channel reaches 0.6 rad, as the weapon idle fades). The
+ * joint channels never hold it.
+ */
+export function restTurn(dims: PersonDims, joints: Record<string, number> | undefined, side: 'L' | 'R'): number {
+  if (!dims.armRest) return 0
+  const a = (k: string): number => Math.abs(joints?.[k] ?? 0)
+  const m = Math.max(a(`shoulder${side}X`), a(`shoulder${side}Y`), a(`shoulder${side}Z`), a(`elbow${side}`))
+  const t = clamp((m - 0.15) / 0.45, 0, 1)
+  return dims.armRest * (1 - t * t * (3 - 2 * t))
+}
+
+/** Fork (collide/): the arm's outward shoulder Z with the rest turn (the channel itself when there is none). */
+export function armZ(dims: PersonDims, joints: Record<string, number> | undefined, side: 'L' | 'R'): number {
+  const z = joints?.[`shoulder${side}Z`] ?? 0
+  const rest = restTurn(dims, joints, side)
+  return rest ? z + rest : z
+}
+
+export function euler(x: number, y: number, z: number): M3 {
   const cx = Math.cos(x)
   const sx = Math.sin(x)
   const cy = Math.cos(y)
@@ -227,8 +255,8 @@ export function poseFrames(dims: PersonDims, joints: Record<string, number> | un
   const pelvis = child(root, v(0, dims.legLen, 0), euler(-j('rootX'), j('rootY'), -j('rootZ')))
   const torso = child(pelvis, v(0, 0.08 * dims.s, 0), euler(dims.baseLean - j('torsoX'), j('torsoY'), -j('torsoZ')))
   const head = child(torso, v(0, dims.torsoLen, 0), euler(-j('headX'), j('headY'), -j('headZ')))
-  const shoulderL = child(torso, v(-dims.shoulderX, dims.shoulderY, 0), euler(-j('shoulderLX'), 0, -j('shoulderLZ')))
-  const shoulderR = child(torso, v(dims.shoulderX, dims.shoulderY, 0), euler(-j('shoulderRX'), 0, j('shoulderRZ')))
+  const shoulderL = child(torso, v(-dims.shoulderX, dims.shoulderY, 0), euler(-j('shoulderLX'), j('shoulderLY'), -armZ(dims, joints, 'L')))
+  const shoulderR = child(torso, v(dims.shoulderX, dims.shoulderY, 0), euler(-j('shoulderRX'), 0 - j('shoulderRY'), armZ(dims, joints, 'R')))
   const elbowL = child(shoulderL, v(0, -dims.upperArmLen, 0), euler(j('elbowL'), 0, 0))
   const elbowR = child(shoulderR, v(0, -dims.upperArmLen, 0), euler(j('elbowR'), 0, 0))
   const hipL = child(pelvis, v(-dims.hipX, 0, 0), euler(-j('hipLX'), 0, -j('hipLZ')))

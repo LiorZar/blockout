@@ -105,7 +105,7 @@ function randomPoses(n: number, seed: number): Record<string, number>[] {
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296
   }
   const keys = [
-    'shoulderLX', 'shoulderRX', 'shoulderLZ', 'shoulderRZ', 'elbowL', 'elbowR', 'hipLX', 'hipRX',
+    'shoulderLX', 'shoulderRX', 'shoulderLZ', 'shoulderRZ', 'shoulderLY', 'shoulderRY', 'elbowL', 'elbowR', 'hipLX', 'hipRX',
     'hipLZ', 'hipRZ', 'kneeL', 'kneeR', 'torsoX', 'torsoY', 'torsoZ', 'headX', 'headY', 'headZ',
     'handL', 'handR' // mocap clips: hand shape only, no bone moves
   ]
@@ -190,6 +190,19 @@ describe('joint conventions (motions.ts header) on a body facing −Z', () => {
     const p = poseEffectors(dims, { shoulderLX: -1.5, shoulderRX: -1.5 })
     expect(p.handL.z).toBeLessThan(rest.shoulderL.z - 0.4)
     expect(p.handR.z).toBeLessThan(rest.shoulderR.z - 0.4)
+  })
+
+  it('positive shoulderY turns each bent arm outward about its own length', () => {
+    const bent = { elbowL: 1.57, elbowR: 1.57 }
+    const b = poseEffectors(dims, bent)
+    const p = poseEffectors(dims, { ...bent, shoulderLY: 0.5, shoulderRY: 0.5 })
+    expect(p.handL.x).toBeLessThan(b.handL.x - 0.1)
+    expect(p.handR.x).toBeGreaterThan(b.handR.x + 0.1)
+    for (const k of ['elbowL', 'elbowR'] as const) {
+      expect(p[k].x).toBeCloseTo(b[k].x, 12)
+      expect(p[k].y).toBeCloseTo(b[k].y, 12)
+      expect(p[k].z).toBeCloseTo(b[k].z, 12)
+    }
   })
 
   it('positive shoulderZ swings each arm outward from the midline', () => {

@@ -10,6 +10,9 @@ import { lineShape } from './emotions'
 import { inFrame, projectPoint } from './shot-window'
 import { contactCheck, type Contacts } from './contact'
 import type { FinalPose } from '../mocap/final-pose'
+import { bodyVolumes } from '../collide/body'
+import { selfCollisions, SELF_LIMITS, type SelfRow } from '../collide/self'
+import { setCollisions, SET_LIMIT, type CollisionSet, type SetRow } from '../collide/set'
 import { personDims, poseEffectors, toWorld, type PersonDims } from '../skeleton'
 import type { ActorMark, EntityState, Scene, Shot, V3 } from '../types'
 
@@ -27,7 +30,7 @@ type Status = 'pass' | 'fail' | 'notApplicable' | 'unavailable'
 export interface MotionMetric {
   status?: Status
   samples?: number
-  id: 'stillness' | 'look' | 'head' | 'jumps' | 'footSlide' | 'reach' | 'walk' | 'glide'
+  id: 'stillness' | 'look' | 'head' | 'jumps' | 'footSlide' | 'reach' | 'walk' | 'glide' | 'self' | 'collision'
   pass: boolean
   worst: number
   limit: number
@@ -46,6 +49,12 @@ export interface MotionReport {
   framing?: string[]
   speech?: SpeechObservation[]
   offCamera?: number
+  /** Fork (collide/): an arm in its own torso or head, hands crossed (worst per body, arm and kind). */
+  selfCollisions?: (SelfRow & { entityId: string; t: number })[]
+  /** Fork (collide/): a forearm grazing its own pelvis (worst per body and arm). */
+  collisionWarnings?: (SelfRow & { entityId: string; t: number })[]
+  /** Fork (collide/): bodies and props in the set and in each other (worst per pair). */
+  collisions?: (SetRow & { t: number })[]
   shotId: string
   metrics: MotionMetric[]
   pass: boolean
@@ -75,9 +84,14 @@ interface Sample {
   feet: Feet
 }
 
+/** Fork (collide/): the set the collision metric checks against (the renderer builds it); without one the metric does not apply. */
+export interface MotionCheckOpts {
+  collision?: CollisionSet
+}
+
 /** The motion check of a shot. `lines` are in shot seconds, `who` / `to` entity ids; without lines the look is not measured. */
-export function checkMotion(scene: Scene, shot: Shot, lines: Line[], fps = shot.fps): MotionReport {
-  const steps = checkMotionSteps(scene, shot, lines, fps)
+export function checkMotion(scene: Scene, shot: Shot, lines: Line[], fps = shot.fps, opts: MotionCheckOpts = {}): MotionReport {
+  const steps = checkMotionSteps(scene, shot, lines, fps, opts)
   for (;;) {
     const r = steps.next()
     if (r.done) return r.value
@@ -85,7 +99,7 @@ export function checkMotion(scene: Scene, shot: Shot, lines: Line[], fps = shot.
 }
 
 /** `checkMotion` a frame at a time: it yields after each frame it samples, so a caller can slice the work. */
-export function* checkMotionSteps(scene: Scene, shot: Shot, lines: Line[], fps = shot.fps): Generator<void, MotionReport> {
+export function* checkMotionSteps(scene: Scene, shot: Shot, lines: Line[], fps = shot.fps, opts: MotionCheckOpts = {}): Generator<void, MotionReport> {
   const ev = new ShotEvaluator(scene, shot)
   const take = scene.blocking.find((b) => b.id === shot.blockingTakeId) ?? scene.blocking[0]
   const people = scene.entities.filter((e) => e.assetId.startsWith('person.') && !e.excludeFromExport && (!e.dramaOwner || take?.dramaEntities?.includes(e.id)))
@@ -94,6 +108,13 @@ export function* checkMotionSteps(scene: Scene, shot: Shot, lines: Line[], fps =
   const contacts = contactCheck(ev, take)
   const positions: Map<string, V3>[] = []
   const frames: Map<string, Sample>[] = []
+  const selfWorst = new Map<string, SelfRow & { entityId: string; t: number }>()
+  const grazeWorst = new Map<string, SelfRow & { entityId: string; t: number }>()
+  const setWorst = new Map<string, SetRow & { t: number }>()
+  const keep = <R extends { depthCm?: number; overlapCm?: number }>(m: Map<string, R>, key: string, row: R): void => {
+    const old = m.get(key)
+    if (!old || (row.depthCm ?? row.overlapCm ?? 0) > (old.depthCm ?? old.overlapCm ?? 0)) m.set(key, row)
+  }
   for (let f = 0; f <= n; f++) {
     const t = Math.min(shot.duration, f / fps)
     const { entities: states, camera } = ev.evaluate(t)
@@ -109,8 +130,12 @@ export function* checkMotionSteps(scene: Scene, shot: Shot, lines: Line[], fps =
         const depth = projectPoint(camera, pose.points.head, shot.aspect).depth
         const size = shot.camera.marks.length ? Math.min(1, 1.6 / Math.max(0.001, depth * Math.tan(camera.vfov / 2))) : 1
         row.set(e.id, sample(st, pose, supports(st, pose, dims.get(e.id)!, e.transform.scale, e.assetId), visible, size))
+        const self = selfCollisions(bodyVolumes(e.assetId, e.params), { frames: pose.frames, local: pose.local, pose: pose.pose, world: pose.world, scale: pose.scale })
+        for (const r of self.fails) keep(selfWorst, `${e.id}|${r.arm ?? ''}|${r.kind}`, { ...r, entityId: e.id, t })
+        for (const r of self.warnings) keep(grazeWorst, `${e.id}|${r.arm ?? ''}`, { ...r, entityId: e.id, t })
       }
     }
+    if (opts.collision) for (const r of setCollisions(opts.collision, scene, states, poses, take)) keep(setWorst, `${r.a}|${r.b}`, { ...r, t })
     contacts.observe(t, states, poses)
     frames.push(row)
     yield
@@ -297,16 +322,34 @@ export function* checkMotionSteps(scene: Scene, shot: Shot, lines: Line[], fps =
     }
     speech.push({ line: line.id ?? line.who, samples, score, status: line.still ? 'directed' : samples < 3 ? 'offCamera' : score >= 1 ? 'accent' : 'quiet' })
   }
+  // Fork (collide/): arms in their own body; bodies and props in the set.
+  const selfCollisionRows = [...selfWorst.values()]
+  {
+    const top = selfCollisionRows.reduce<(typeof selfCollisionRows)[number] | undefined>((a, r) => (!a || r.depthCm > a.depthCm ? r : a), undefined)
+    const worst = top ? top.depthCm / 100 : 0
+    metrics.push({ id: 'self', pass: !top, worst, limit: SELF_LIMITS.depth, ...(top ? { where: { entityId: top.entityId, t: top.t } } : {}), note: top ? `${top.kind === 'handsCrossed' ? 'hands crossed' : `arm ${top.arm} ${top.part} into ${top.into}`} ${top.depthCm} cm` : 'no arm in its own body' })
+  }
+  const collisionRows = [...setWorst.values()]
+  {
+    const bad = collisionRows.filter((r) => !r.expectedContact && !r.bodyContact)
+    const top = bad.reduce<(typeof bad)[number] | undefined>((a, r) => (!a || r.overlapCm > a.overlapCm ? r : a), undefined)
+    metrics.push({ id: 'collision', pass: !top, worst: top ? top.overlapCm / 100 : 0, limit: SET_LIMIT, ...(top ? { where: { entityId: top.a, t: top.t } } : {}), note: top ? `${top.a} in ${top.b} ${top.overlapCm} cm` : 'nothing in the set' })
+  }
   const total = frames.reduce((sum, row) => sum + row.size, 0)
-  const counts = { stillness: total, look: lookSamples, head: headSamples, jumps: total, reach: c.samples, walk: walks.length, footSlide: footSamples, glide: total }
+  const counts = { stillness: total, look: lookSamples, head: headSamples, jumps: total, reach: c.samples, walk: walks.length, footSlide: footSamples, glide: total, self: total, collision: opts.collision ? total : 0 }
   for (const m of metrics) {
     m.samples = counts[m.id]
     m.status = !total || (m.id === 'reach' && c.missing) ? 'unavailable' : !m.samples ? 'notApplicable' : m.pass ? 'pass' : 'fail'
-    if (!m.samples) m.note = !total ? 'No eligible actors' : m.id === 'look' ? 'Silent, solo or no eligible on-screen listener' : 'No applicable events'
+    if (!m.samples) m.note = !total ? 'No eligible actors' : m.id === 'look' ? 'Silent, solo or no eligible on-screen listener' : m.id === 'collision' ? 'No set to check against' : 'No applicable events'
   }
   const headWarning = headStepDeg > headLimit ? `Fast head change: ${headStepDeg.toFixed(1)}° in one frame` : undefined
   const pass = total > 0 && metrics.every((m) => m.pass && m.status !== 'unavailable')
-  return { shotId: shot.id, status: !total ? 'unavailable' : pass ? 'pass' : 'fail', frames: frames.length, speech, walks, contacts: contacts.result, headStepDeg, headWarning, offCamera, metrics, pass }
+  const collide = {
+    ...(selfCollisionRows.length ? { selfCollisions: selfCollisionRows } : {}),
+    ...(grazeWorst.size ? { collisionWarnings: [...grazeWorst.values()] } : {}),
+    ...(collisionRows.length ? { collisions: collisionRows } : {})
+  }
+  return { shotId: shot.id, status: !total ? 'unavailable' : pass ? 'pass' : 'fail', frames: frames.length, speech, walks, contacts: contacts.result, headStepDeg, headWarning, offCamera, ...collide, metrics, pass }
 }
 
 function sample(st: EntityState, pose: FinalPose, feet: Feet, visible: boolean, size: number): Sample {

@@ -562,10 +562,10 @@ export function buildMocapPerson(
   group.userData.mocapSteady = (side: 'L' | 'R', overrides: Record<string, number> | undefined): void => {
     const ov = (k: string): number => overrides?.[k] ?? 0
     if (side === 'L') {
-      shoulderL.rotation.set(-ov('shoulderLX'), 0, -ov('shoulderLZ'))
+      shoulderL.rotation.set(-ov('shoulderLX'), ov('shoulderLY'), -ov('shoulderLZ'))
       elbowL.rotation.set(ov('elbowL'), 0, 0)
     } else {
-      shoulderR.rotation.set(-ov('shoulderRX'), 0, ov('shoulderRZ'))
+      shoulderR.rotation.set(-ov('shoulderRX'), 0 - ov('shoulderRY'), ov('shoulderRZ'))
       elbowR.rotation.set(ov('elbowR'), 0, 0)
     }
     if (last.rig) {
@@ -579,7 +579,7 @@ export function buildMocapPerson(
     const from = steadied ?? last.pose
     const G = [...from.G]
     const half = (side === 'L' ? -1 : 1) * (m.rig.armRest / 2)
-    const sh = side === 'L' ? qeuler(-ov('shoulderLX'), 0, -ov('shoulderLZ')) : qeuler(-ov('shoulderRX'), 0, ov('shoulderRZ'))
+    const sh = side === 'L' ? qeuler(-ov('shoulderLX'), ov('shoulderLY'), -ov('shoulderLZ')) : qeuler(-ov('shoulderRX'), 0 - ov('shoulderRY'), ov('shoulderRZ'))
     const arm = qmul(G[BONE_INDEX.Spine2]!, qmul(sh, [0, 0, Math.sin(half), Math.cos(half)]))
     const fore = qmul(arm, qeuler(ov(side === 'L' ? 'elbowL' : 'elbowR'), 0, 0))
     const s = side === 'L' ? 'Left' : 'Right'

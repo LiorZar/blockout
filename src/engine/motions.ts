@@ -16,6 +16,9 @@
  *                             (−2.3 ≈ straight up-forward, −1.5 ≈ punch height).
  *   shoulderLZ / shoulderRZ : arm out to the side; POSITIVE = outward (both
  *                             sides — the renderer mirrors the right arm).
+ *   shoulderLY / shoulderRY : (fork) the arm's turn about its own length;
+ *                             POSITIVE = outward on both sides (arm at the
+ *                             side, elbow bent: the hand swings away).
  *   elbowL / elbowR         : bend; POSITIVE bends the forearm toward the
  *                             upper arm (1.9 ≈ chambered/guard, ~0.15 ≈ extended).
  *   hipLX / hipRX           : leg swing; POSITIVE ≈ leg back, NEGATIVE raises

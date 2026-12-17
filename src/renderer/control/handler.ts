@@ -46,6 +46,7 @@ import type { FightSolution } from '@engine/fight/solve'
 import type { DramaScript, FightBeat, FightDoc, FightOutcome } from '@engine/types'
 import { DRAMA_VERBS, validateScript } from '@engine/drama/script'
 import { checkMotionSteps } from '@engine/drama/check'
+import { arrivalHeading, collisionSet, placementWarning } from '../collision-set'
 import { dramaMetricsAsync, dramaResult, type DramaStoreApi } from '../drama-store'
 import { applyFloorPlanIn, getFloorPlanIn } from '../floor-plan-store'
 
@@ -690,7 +691,8 @@ async function execute(action: string, params: Params): Promise<unknown> {
         })
       }
       const placed = useStore.getState().scene()?.entities.find((e) => e.id === entityId)
-      return { entityId, name: assetSpec(assetId)?.name, color: placed?.label?.color }
+      const warning = placed && placementWarning(useStore.getState().scene()!, placed, { position: placed.transform.position, heading: placed.transform.rotationY, gait: 'stand' })
+      return { entityId, name: assetSpec(assetId)?.name, color: placed?.label?.color, ...(warning ? { warning } : {}) }
     }
 
     case 'move_entity': {
@@ -713,7 +715,10 @@ async function execute(action: string, params: Params): Promise<unknown> {
         }
       })
       if (!found) throw new Error(`No entity "${entityId}" — call get_state for ids.`)
-      return { moved: entityId }
+      const sc = useStore.getState().scene()
+      const e = sc?.entities.find((en) => en.id === entityId)
+      const warning = sc && e && placementWarning(sc, e, { position: e.transform.position, heading: e.transform.rotationY, gait: 'stand' })
+      return { moved: entityId, ...(warning ? { warning } : {}) }
     }
 
     case 'delete_entity': {
@@ -822,7 +827,13 @@ async function execute(action: string, params: Params): Promise<unknown> {
         ok = true
       })
       if (!ok) throw new Error(`No entity "${entityId}" in the current scene — call get_state for ids.`)
-      return { added: true }
+      const sc = useStore.getState().scene()
+      const e = sc?.entities.find((en) => en.id === entityId)
+      const take = sc?.blocking.find((b) => b.id === sc.shots.find((sh) => sh.id === useStore.getState().shotId)?.blockingTakeId)
+      const marks = [...(take?.tracks.find((t) => t.entityId === entityId)?.marks ?? [])].sort((a, b) => a.time - b.time)
+      const i = marks.findIndex((m) => m.time === time && m.position.x === x && m.position.z === z)
+      const warning = sc && e && i >= 0 ? placementWarning(sc, e, { position: marks[i]!.position, heading: arrivalHeading(marks, i, e.transform.rotationY), gait }) : undefined
+      return { added: true, ...(warning ? { warning } : {}) }
     }
 
     case 'add_camera_mark': {
@@ -1009,7 +1020,7 @@ async function execute(action: string, params: Params): Promise<unknown> {
       if (!shot) throw new Error(`check_motion: no shot "${String(shotId)}" in this scene.`)
       const owner = scene.dramas?.find((d) => Object.values(d.shotIds).includes(shot.id))
       if (owner) return dramaMetricsAsync(scene, { ...owner, shots: owner.shots.filter((s) => owner.shotIds[s.id] === shot.id) })
-      const steps = checkMotionSteps(scene, shot, [], shot.fps)
+      const steps = checkMotionSteps(scene, shot, [], shot.fps, { collision: collisionSet(scene, scene.blocking.find((b) => b.id === shot.blockingTakeId) ?? scene.blocking[0]) })
       for (let n = 1; ; n++) {
         const r = steps.next()
         if (r.done) return [r.value]
