@@ -41,7 +41,7 @@ import {
 import { euler, framePoint, personDims, type Bone, type Frame, type PersonDims, type PoseFrames, type ProxyBone } from '../skeleton'
 import type { MocapDims, MocapPose } from '../mocap/fk'
 import { BONE_INDEX, MOCAP_BONES, type MocapBone } from '../mocap/rig'
-import { boneSkin, meshDepth, skinDepth, skinMesh, supportPoints } from '../mocap/surface'
+import { cachedSkin, meshDepth, skinCache, skinDepth, skinMesh, supportPoints, type SkinMesh } from '../mocap/surface'
 import type { V3 } from '../types'
 
 export type TorsoPart = 'chest' | 'waist' | 'pelvis' | 'head'
@@ -512,12 +512,17 @@ const BOT_ARM: { side: 'L' | 'R'; part: ArmPart; bone: MocapBone }[] = [
   { side: 'R', part: 'hand', bone: 'RightHand' }
 ]
 
-/** A posed bot's skin on some bones (entity-local): its vertices and triangles, or its support points when the rig has no triangles. */
-function botSkin(m: MocapDims, pose: MocapPose, bones: MocapBone[]): { p: V3[]; tri: number[] | null } {
+/**
+ * A posed bot's skin on some bones (entity-local): its vertices and triangles, or its support points when the rig has
+ * no triangles; at most `most` points (every n-th, no triangles then). `cache` holds the pose's skinned vertices.
+ */
+function botSkin(m: MocapDims, pose: MocapPose, bones: MocapBone[], cache: Float64Array | null, most = Infinity): { p: V3[]; tri: number[] | null } {
   const set = new Set(bones.map((b) => BONE_INDEX[b]))
-  const skin = boneSkin(m, pose, set)
-  if (skin) return skin
-  return { p: supportPoints(m, pose).filter((q) => set.has(q.bone)).map((q) => q.p), tri: null }
+  const skin = cache && cachedSkin(m, pose, set, cache, most)
+  if (skin) return most === Infinity ? skin : { p: skin.p, tri: null }
+  const p = supportPoints(m, pose).filter((q) => set.has(q.bone)).map((q) => q.p)
+  const every = Math.max(1, Math.ceil(p.length / most))
+  return { p: every === 1 ? p : p.filter((_, i) => i % every === 0), tri: null }
 }
 
 /**
@@ -528,12 +533,19 @@ function botSkin(m: MocapDims, pose: MocapPose, bones: MocapBone[]): { p: V3[]; 
 function botVolumes(m: MocapDims): BodyVolumes {
   const parts = new WeakMap<MocapPose, Map<TorsoPart, (q: V3, margin: number) => number>>()
   const arms = new WeakMap<MocapPose, ArmPoint[]>()
+  const posed = new WeakMap<MocapPose, Float64Array | null>()
+  /** The pose's skinned vertices, shared by its surface, arms and torso parts. */
+  const cacheOf = (pose: MocapPose): Float64Array | null => {
+    let c = posed.get(pose)
+    if (c === undefined) posed.set(pose, (c = skinCache(m)))
+    return c
+  }
   const measure = (pose: MocapPose, part: TorsoPart): ((q: V3, margin: number) => number) => {
     let byPart = parts.get(pose)
     if (!byPart) parts.set(pose, (byPart = new Map()))
     let f = byPart.get(part)
     if (!f) {
-      const skin = botSkin(m, pose, BOT_TORSO[part])
+      const skin = botSkin(m, pose, BOT_TORSO[part], cacheOf(pose))
       const lo = { x: Infinity, y: Infinity, z: Infinity }
       const hi = { x: -Infinity, y: -Infinity, z: -Infinity }
       for (const q of skin.p) {
@@ -544,9 +556,11 @@ function botVolumes(m: MocapDims): BodyVolumes {
         hi.y = Math.max(hi.y, q.y)
         hi.z = Math.max(hi.z, q.z)
       }
-      const mesh = skin.tri && skin.tri.length > 0 ? skinMesh(skin.p, skin.tri) : null
+      // Built when a point first lands inside the bounds.
+      let mesh: SkinMesh | null | undefined
       f = (q, margin) => {
         if (skin.p.length < 4 || q.x < lo.x - margin || q.y < lo.y - margin || q.z < lo.z - margin || q.x > hi.x + margin || q.y > hi.y + margin || q.z > hi.z + margin) return 0
+        if (mesh === undefined) mesh = skin.tri && skin.tri.length > 0 ? skinMesh(skin.p, skin.tri) : null
         return Math.max(0, margin + (mesh ? meshDepth([q], mesh) : skinDepth([q], skin.p)))
       }
       byPart.set(part, f)
@@ -562,9 +576,7 @@ function botVolumes(m: MocapDims): BodyVolumes {
       if (!pose) return []
       let out = skins.get(pose)
       if (!out) {
-        const p = botSkin(m, pose, ALL).p
-        const stride = Math.max(1, Math.ceil(p.length / 2500))
-        out = stride === 1 ? p : p.filter((_, i) => i % stride === 0)
+        out = botSkin(m, pose, ALL, cacheOf(pose), 2500).p
         skins.set(pose, out)
       }
       return out
@@ -574,7 +586,7 @@ function botVolumes(m: MocapDims): BodyVolumes {
       let out = arms.get(pose)
       if (!out) {
         out = []
-        for (const a of BOT_ARM) for (const p of botSkin(m, pose, [a.bone]).p) out.push({ side: a.side, part: a.part, p })
+        for (const a of BOT_ARM) for (const p of botSkin(m, pose, [a.bone], cacheOf(pose)).p) out.push({ side: a.side, part: a.part, p })
         arms.set(pose, out)
       }
       return out

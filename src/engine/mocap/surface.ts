@@ -18,7 +18,7 @@ import type { ClipState, V3 } from '../types'
 import { botPose, clipSample, mocapClip, mocapClipVersion, sampleLocals, withExtras } from './clip'
 import type { MocapDims, MocapPose } from './fk'
 import { qrot, type Quat } from './quat'
-import { BONE_INDEX, MOCAP_BONES, type MocapBone } from './rig'
+import { BONE_INDEX, MOCAP_BONES, type MocapBone, type MocapSkin } from './rig'
 
 /** The skin a part strikes or is struck with: its bones, and how far from its effector point its surface counts (m at height ×1). */
 const PARTS: Partial<Record<Effector, { bones: MocapBone[]; radius: number }>> = {
@@ -143,32 +143,71 @@ function skinOn(m: MocapDims, pose: MocapPose, bones: Set<number>, near: V3 | un
   }
   const N = m.rig.parent.length
   const full = pose.XG ? pose : withExtras(m, pose)
-  const k = m.k
   for (const v of vertsOn(m, bones)) {
-    let x = 0
-    let y = 0
-    let z = 0
-    for (let i = 0; i < 4; i++) {
-      const b = skin.bone[4 * v + i]!
-      if (b < 0) continue
-      const w = skin.weight[4 * v + i]!
-      const P = b < N ? full.P[b]! : full.XP![b - N]!
-      const [qx, qy, qz, qw] = b < N ? full.G[b]! : full.XG![b - N]!
-      // qrot, inline (the hot loop of every skin-to-skin measure).
-      const ox = skin.off[12 * v + 3 * i]! * k
-      const oy = skin.off[12 * v + 3 * i + 1]! * k
-      const oz = skin.off[12 * v + 3 * i + 2]! * k
-      const tx = 2 * (qy * oz - qz * oy)
-      const ty = 2 * (qz * ox - qx * oz)
-      const tz = 2 * (qx * oy - qy * ox)
-      x += w * (P.x + ox + qw * tx + qy * tz - qz * ty)
-      y += w * (P.y + oy + qw * ty + qz * tx - qx * tz)
-      z += w * (P.z + oz + qw * tz + qx * ty - qy * tx)
-    }
+    skinVertex(skin, full, N, m.k, v, XYZ, 0)
     at = v
-    keep({ x, y, z })
+    keep({ x: XYZ[0]!, y: XYZ[1]!, z: XYZ[2]! })
   }
   return out
+}
+
+/** Scratch for `skinOn`. */
+const XYZ = new Float64Array(3)
+
+/** Skin vertex v of a pose (its extra bones chained) into out[o], out[o + 1], out[o + 2]. */
+function skinVertex(skin: MocapSkin, full: MocapPose, N: number, k: number, v: number, out: Float64Array, o: number): void {
+  let x = 0
+  let y = 0
+  let z = 0
+  for (let i = 0; i < 4; i++) {
+    const b = skin.bone[4 * v + i]!
+    if (b < 0) continue
+    const w = skin.weight[4 * v + i]!
+    const P = b < N ? full.P[b]! : full.XP![b - N]!
+    const [qx, qy, qz, qw] = b < N ? full.G[b]! : full.XG![b - N]!
+    // qrot, inline (the hot loop of every skin-to-skin measure).
+    const ox = skin.off[12 * v + 3 * i]! * k
+    const oy = skin.off[12 * v + 3 * i + 1]! * k
+    const oz = skin.off[12 * v + 3 * i + 2]! * k
+    const tx = 2 * (qy * oz - qz * oy)
+    const ty = 2 * (qz * ox - qx * oz)
+    const tz = 2 * (qx * oy - qy * ox)
+    x += w * (P.x + ox + qw * tx + qy * tz - qz * ty)
+    y += w * (P.y + oy + qw * ty + qz * tx - qx * tz)
+    z += w * (P.z + oz + qw * tz + qx * ty - qy * tx)
+  }
+  out[o] = x
+  out[o + 1] = y
+  out[o + 2] = z
+}
+
+/**
+ * A bone set's skin as `boneSkin` gives it, read from `cache` (the pose's skinned vertices, three numbers each,
+ * NaN until first needed) and skinning only the vertices it lacks; at most `most` points, every n-th of the list.
+ * Null when the rig has no triangles.
+ */
+export function cachedSkin(m: MocapDims, pose: MocapPose, bones: Set<number>, cache: Float64Array, most = Infinity): { p: V3[]; tri: number[] } | null {
+  const skin = m.rig.skin
+  if (!skin?.tri) return null
+  const verts = vertsOn(m, bones)
+  const every = Math.max(1, Math.ceil(verts.length / most))
+  const N = m.rig.parent.length
+  let full: MocapPose | undefined
+  const p: V3[] = []
+  for (let i = 0; i < verts.length; i += every) {
+    const o = 3 * verts[i]!
+    if (Number.isNaN(cache[o]!)) {
+      if (!full) full = pose.XG ? pose : withExtras(m, pose)
+      skinVertex(skin, full, N, m.k, verts[i]!, cache, o)
+    }
+    p.push({ x: cache[o]!, y: cache[o + 1]!, z: cache[o + 2]! })
+  }
+  return { p, tri: every === 1 ? trisOn(m, bones) : [] }
+}
+
+/** An empty `cachedSkin` cache for a pose of this rig (null when the rig has no triangles). */
+export function skinCache(m: MocapDims): Float64Array | null {
+  return m.rig.skin?.tri ? new Float64Array(3 * m.rig.skin.n).fill(NaN) : null
 }
 
 /** Bone sets cached per rig (vertsOn, trisOn) before the caches start over. */

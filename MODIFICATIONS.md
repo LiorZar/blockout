@@ -1839,3 +1839,9 @@ distribution review, and the ordinary complete third-party compliance review.
   - An imported mesh with no closed solid in the body band, such as a room built of single planes, gets its walls from its steep triangles (`occupancy.ts` `thinWalls`). Before, the whole room fell back to one solid box (`dramaSolids`).
   - `collisionSet` keeps the last 8 sets and every piece's mesh, so the shots of a drama, its stage pass and the placement warnings stop rebuilding the static pieces and their occupancy (`collision-set.ts`).
   - Tests: `collide-self`, `collide-set` (a one-mesh room, a clip named `sit-ups`, a body scaled by its transform at three builds), `collide-occupancy` (a room of single planes), `collision-set` (a set for another take keeps its static pieces).
+- **check_motion speed-up** (same results, about 15% faster: Scene 3 S02, an 11.7 s shot with three bots in the GLB hall, 17.2 → 14.5 s on the L4):
+  - A bot pose is skinned once, into a per-pose cache that its surface, arms and torso parts all read (`surface.ts` `cachedSkin`, `body.ts`). The surface skins only every n-th vertex it keeps.
+  - A bot torso part builds its mesh only when a point first lands inside its bounds.
+  - `insideDepth` stops each later ray at the depth already found, and `firstHit` walks the BVH without allocating (`mesh.ts`).
+  - `setCollisions` skips a piece that a body's sample bounds do not reach (`set.ts`).
+  - Test: `collide-bot-real` pins the cached skin and depths to the raw skin, asked in either order.

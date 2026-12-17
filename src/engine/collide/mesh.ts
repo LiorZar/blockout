@@ -90,35 +90,44 @@ export function triMesh(tris: Float32Array): TriMesh {
 }
 
 /** The ray from p along an axis enters this box (slab test; axis 0/1/2, sign ±1) before `far`. */
-function hitsBox(m: TriMesh, node: number, p: V3, axis: number, sign: number, far: number): boolean {
+function hitsBox(m: TriMesh, node: number, px: number, py: number, pz: number, axis: number, sign: number, far: number): boolean {
   const b = node * 6
-  const q = [p.x, p.y, p.z]
-  for (let k = 0; k < 3; k++) {
-    if (k === axis) continue
-    if (q[k]! < m.bounds[b + k]! || q[k]! > m.bounds[b + 3 + k]!) return false
-  }
-  const lo = m.bounds[b + axis]!
-  const hi = m.bounds[b + 3 + axis]!
-  const o = q[axis]!
+  const B = m.bounds
+  if (axis !== 0 && (px < B[b]! || px > B[b + 3]!)) return false
+  if (axis !== 1 && (py < B[b + 1]! || py > B[b + 4]!)) return false
+  if (axis !== 2 && (pz < B[b + 2]! || pz > B[b + 5]!)) return false
+  const lo = B[b + axis]!
+  const hi = B[b + 3 + axis]!
+  const o = axis === 0 ? px : axis === 1 ? py : pz
   return sign > 0 ? hi >= o && lo - o < far : lo <= o && o - hi < far
 }
 
-/** The nearest triangle hit along an axis from p: its distance and its face normal's y; null when the ray escapes. */
-function firstHit(m: TriMesh, p: V3, axis: number, sign: number): { t: number; ny: number } | null {
+/** Scratch node stack for `firstHit` (grown as needed). */
+let nodeStack = new Int32Array(64)
+
+/** The nearest triangle hit along an axis from p, nearer than `far`: its distance and its face normal's y; null when there is none. */
+function firstHit(m: TriMesh, p: V3, axis: number, sign: number, far = Infinity): { t: number; ny: number } | null {
   if (m.order.length === 0) return null
   const dx = axis === 0 ? sign : 0
   const dy = axis === 1 ? sign : 0
   const dz = axis === 2 ? sign : 0
   const T = m.tris
-  let best = Infinity
+  let best = far
   let ny = 0
-  const stack = [0]
-  while (stack.length) {
-    const node = stack.pop()!
-    if (!hitsBox(m, node, p, axis, sign, best)) continue
+  let top = 0
+  nodeStack[top++] = 0
+  while (top > 0) {
+    const node = nodeStack[--top]!
+    if (!hitsBox(m, node, p.x, p.y, p.z, axis, sign, best)) continue
     const count = m.nodes[node * 4 + 3]!
     if (count === 0) {
-      stack.push(m.nodes[node * 4]!, m.nodes[node * 4 + 1]!)
+      if (top + 2 > nodeStack.length) {
+        const grown = new Int32Array(nodeStack.length * 2)
+        grown.set(nodeStack)
+        nodeStack = grown
+      }
+      nodeStack[top++] = m.nodes[node * 4]!
+      nodeStack[top++] = m.nodes[node * 4 + 1]!
       continue
     }
     const start = m.nodes[node * 4 + 2]!
@@ -155,8 +164,11 @@ function firstHit(m: TriMesh, p: V3, axis: number, sign: number): { t: number; n
       ny = e1z * e2x - e1x * e2z
     }
   }
-  return best < Infinity ? { t: best, ny } : null
+  return best < far ? { t: best, ny } : null
 }
+
+/** The rays `insideDepth` tries after +y. */
+const RAYS = [[0, 1], [0, -1], [1, -1], [2, 1], [2, -1]] as const
 
 /** How deep p is inside the mesh (m): the nearest surface along ±x, ±y, ±z; 0 outside. */
 export function insideDepth(m: TriMesh, p: V3): number {
@@ -164,9 +176,9 @@ export function insideDepth(m: TriMesh, p: V3): number {
   const up = firstHit(m, p, 1, 1)
   if (!up || up.ny <= 0) return 0
   let d = up.t
-  for (const [axis, sign] of [[0, 1], [0, -1], [1, -1], [2, 1], [2, -1]] as const) {
-    const h = firstHit(m, p, axis, sign)
-    if (h) d = Math.min(d, h.t)
+  for (const [axis, sign] of RAYS) {
+    const h = firstHit(m, p, axis, sign, d)
+    if (h) d = h.t
   }
   return d
 }

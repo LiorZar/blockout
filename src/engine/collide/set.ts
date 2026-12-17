@@ -163,6 +163,22 @@ export function setCollisions(
     seat?: string
     /** The seat under the pelvis when its piece is a whole set: where the expected contact is. */
     zone?: V3
+    /** The samples' bounds. */
+    lo: V3
+    hi: V3
+  }
+  const bounded = (m: Omit<Mover, 'lo' | 'hi'>): Mover => {
+    const lo = { x: Infinity, y: Infinity, z: Infinity }
+    const hi = { x: -Infinity, y: -Infinity, z: -Infinity }
+    for (const p of m.samples) {
+      lo.x = Math.min(lo.x, p.x)
+      lo.y = Math.min(lo.y, p.y)
+      lo.z = Math.min(lo.z, p.z)
+      hi.x = Math.max(hi.x, p.x)
+      hi.y = Math.max(hi.y, p.y)
+      hi.z = Math.max(hi.z, p.z)
+    }
+    return { ...m, lo, hi }
   }
   const movers: Mover[] = []
   const bodies: { id: string; vol: BodyVolumes; pose: FinalPose }[] = []
@@ -191,14 +207,15 @@ export function setCollisions(
       }
       if (under && (under.max.x - under.min.x) * (under.max.z - under.min.z) > SEAT_AREA) zone = { x: pose.points.pelvis.x, y: top, z: pose.points.pelvis.z }
     }
-    movers.push({ id, samples: bodySamples(vol, pose), person: true, seat, zone })
+    movers.push(bounded({ id, samples: bodySamples(vol, pose), person: true, seat, zone }))
   }
-  for (const pl of placed) if (pl.piece.moving) movers.push({ id: pl.piece.entityId, samples: meshSamples(pl.piece.mesh).map(pl.toWorld), person: false })
+  for (const pl of placed) if (pl.piece.moving) movers.push(bounded({ id: pl.piece.entityId, samples: meshSamples(pl.piece.mesh).map(pl.toWorld), person: false }))
 
   for (const m of movers) {
     for (const pl of placed) {
       const b = pl.piece.entityId
       if (b === m.id || held.has(`${m.id}|${b}`)) continue
+      if (m.hi.x < pl.min.x || m.hi.y < pl.min.y || m.hi.z < pl.min.z || m.lo.x > pl.max.x || m.lo.y > pl.max.y || m.lo.z > pl.max.z) continue
       const zone = m.seat === b ? m.zone : undefined
       let worst = 0
       let n = 0
