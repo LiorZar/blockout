@@ -148,7 +148,7 @@ interface Perf {
   free: number
   phase: number
   emotions: { t: number; emotion: EmotionId }[]
-  acting: Required<Omit<ActingTrack, 'seed'>> & { seed: number }
+  acting: Required<Omit<ActingTrack, 'seed' | 'swings'>> & { seed: number }
   holding: Map<'L' | 'R', string>
   variants: Map<string, string>
 }

@@ -5,6 +5,7 @@ import { clipWarp, gaitClipId, gaitPose as gaitClipPose } from './gait-clips'
 import { plantCorrection, plantMoves, plantPose, plantSample, type PlantSample } from './plant-lock'
 import { swingGaitPose } from './swing-legs'
 import { actPose, localsOf, rechain } from './act-pose'
+import { swingBotArm } from '../collide/clear-arm'
 import { reachLeg } from './footwork'
 import { BONE_INDEX } from './rig'
 import { dramaStance, movesBody, type AnimInput } from './inputs'
@@ -166,7 +167,11 @@ export function poseResolver(assetId: string, m: MocapDims, fallback: (input: An
       r.pose = plantPose(m, r.pose, shift, 0, 0.004)
     }
     const acting = input.acting ?? (input.drama ? input.clip?.act : undefined)
-    return acting ? { pose: actPose(m, r.pose, acting) } : r
+    if (!acting) return r
+    let pose = actPose(m, r.pose, acting)
+    // Fork (collide/): the arms the motion check swung out of the body (the take's swings), after the rest of the acting.
+    for (const side of ['L', 'R'] as const) if (acting.swing?.[side]) pose = swingBotArm(m, pose, side, acting.swing[side]!)
+    return { pose }
   }
 }
 
@@ -181,6 +186,15 @@ export interface FinalPose {
   toLocal: (world: V3) => V3
   /** Fork (collide/): the entity's scale. */
   scale: number
+}
+
+/** Fork (collide/): a bot's final pose with another pose (the motion check's settled arms): its frames, effectors and points rebuilt. */
+export function reposed(m: MocapDims, f: FinalPose, pose: MocapPose): FinalPose {
+  const frames = poseFramesOf(m, pose)
+  const local = effectorsOf(m, frames)
+  const points = { ...local }
+  for (const k of Object.keys(points) as Effector[]) points[k] = f.world(local[k])
+  return { ...f, pose, frames, local, points }
 }
 
 export function finalSampler(entity: Entity) {

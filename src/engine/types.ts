@@ -320,6 +320,11 @@ export interface ActingTrack {
   /** `twist` (rad): yaw past the ±70° clamp the chest may add, all on the spine (a seated body turning in its chair). */
   looks?: { from: number; to: number; target: { entityId: string } | { point: V3 }; lag: number; priority?: number; line?: string; style?: 'hold' | 'avert' | 'dart'; twist?: number }[]
   reaches?: { from: number; to: number; hand: 'L' | 'R'; target: { entityId: string; point: ReachPoint }; in: number; out: number; grip?: V3; sip?: boolean }[]
+  /**
+   * Fork (collide/): a bot's arm swung out of its own body, as the motion check settled it: `angles[k]` (rad, about
+   * the shoulder→palm line) at `from + k * step` s, linear between; none outside a run (each starts and ends at 0).
+   */
+  swings?: { hand: 'L' | 'R'; from: number; step: number; angles: number[] }[]
 }
 
 /**
@@ -341,6 +346,8 @@ export interface ActState {
   layers?: NonNullable<ActState['gesture']>[]
   /** The reaching hands' targets, entity-local (metres, the body's own frame), their weights, and the elbow's (ahead, `we`). */
   reach?: Partial<Record<'L' | 'R', { target: V3; w: number; we?: number }>>
+  /** Fork (collide/): the arms' settled swings (rad) at t, after the rest of the acting. */
+  swing?: Partial<Record<'L' | 'R', number>>
 }
 
 /**

@@ -45,7 +45,7 @@ import { defaultTarget, formatFightScript, parseFightScript, randomFightScript }
 import type { FightSolution } from '@engine/fight/solve'
 import type { DramaScript, FightBeat, FightDoc, FightOutcome } from '@engine/types'
 import { DRAMA_VERBS, validateScript } from '@engine/drama/script'
-import { checkMotionSteps } from '@engine/drama/check'
+import { checkMotionSteps, type MotionReport } from '@engine/drama/check'
 import { arrivalHeading, collisionSet, placementWarning } from '../collision-set'
 import { dramaMetricsAsync, dramaResult, type DramaStoreApi } from '../drama-store'
 import { applyFloorPlanIn, getFloorPlanIn } from '../floor-plan-store'
@@ -99,6 +99,12 @@ function applyCurve(m: CameraMark | ActorMark, handle: V3 | null | undefined, vi
 const toRad = (deg: number): number => (deg * Math.PI) / 180
 const toDeg = (rad: number): number => Math.round((rad * 180) / Math.PI)
 const clamp = (v: number, lo: number, hi: number): number => Math.min(hi, Math.max(lo, v))
+
+/** Fork (collide/): a drama's check reports, its settled arm swings written into the takes first. */
+function settled(checked: Scene, reports: MotionReport[]): MotionReport[] {
+  useStore.getState().settleDramaSwings(checked, reports)
+  return reports
+}
 
 const LIGHTING_PRESETS: LightingPresetId[] = [
   'day',
@@ -964,6 +970,8 @@ async function execute(action: string, params: Params): Promise<unknown> {
       const r = s.stageDrama({ script: dramaScriptParam(params, 'stage_drama'), check: false })
       const sc = useStore.getState().scene()!
       r.report.metrics = await dramaMetricsAsync(sc, sc.dramas!.find((d) => d.id === r.dramaId)!)
+      // Fork (collide/): the arms the check swung out of their bodies go into the takes.
+      useStore.getState().settleDramaSwings(sc, r.report.metrics)
       return r
     }
 
@@ -974,6 +982,7 @@ async function execute(action: string, params: Params): Promise<unknown> {
       const r = s.updateDrama(id, dramaScriptParam(params, 'update_drama'), false)
       const sc = useStore.getState().scene()!
       r.report.metrics = await dramaMetricsAsync(sc, sc.dramas!.find((d) => d.id === id)!)
+      useStore.getState().settleDramaSwings(sc, r.report.metrics)
       return r
     }
 
@@ -1013,13 +1022,13 @@ async function execute(action: string, params: Params): Promise<unknown> {
       if (dramaId) {
         const doc = scene.dramas?.find((d) => d.id === dramaId)
         if (!doc) throw new Error(`check_motion: no drama "${dramaId}" in this scene.`)
-        return await dramaMetricsAsync(scene, doc)
+        return settled(scene, await dramaMetricsAsync(scene, doc))
       }
       const shotId = str(params, 'shotId') ?? s.shotId
       const shot = scene.shots.find((x) => x.id === shotId) ?? scene.drafts?.find((x) => x.id === shotId)
       if (!shot) throw new Error(`check_motion: no shot "${String(shotId)}" in this scene.`)
       const owner = scene.dramas?.find((d) => Object.values(d.shotIds).includes(shot.id))
-      if (owner) return dramaMetricsAsync(scene, { ...owner, shots: owner.shots.filter((s) => owner.shotIds[s.id] === shot.id) })
+      if (owner) return settled(scene, await dramaMetricsAsync(scene, { ...owner, shots: owner.shots.filter((s) => owner.shotIds[s.id] === shot.id) }))
       const steps = checkMotionSteps(scene, shot, [], shot.fps, { collision: collisionSet(scene, scene.blocking.find((b) => b.id === shot.blockingTakeId) ?? scene.blocking[0]) })
       for (let n = 1; ; n++) {
         const r = steps.next()

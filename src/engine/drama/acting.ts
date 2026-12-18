@@ -415,6 +415,22 @@ export function reachesInto(track: ActingTrack, t: number, ctx: ActingCtx | unde
   return true
 }
 
+/** Fork (collide/): the arms' settled swings at t, linear between a run's frames. */
+export function swingsInto(track: ActingTrack, t: number, out: ActState): boolean {
+  let on = false
+  for (const r of track.swings ?? []) {
+    const n = r.angles.length
+    const k = (t - r.from) / r.step
+    if (!(n > 0 && k >= 0 && k <= n - 1)) continue
+    const i = Math.min(Math.floor(k), Math.max(0, n - 2))
+    const a = n === 1 ? r.angles[0]! : r.angles[i]! + (r.angles[i + 1]! - r.angles[i]!) * (k - i)
+    if (a === 0) continue
+    ;(out.swing ??= {})[r.hand] = a
+    on = true
+  }
+  return on
+}
+
 /** A performer's acting at take time t, or undefined when no layer is on. */
 export function actingAt(track: ActingTrack, t: number, ctx: ActingCtx | undefined): ActState | undefined {
   const out = zeroAct()
@@ -422,7 +438,7 @@ export function actingAt(track: ActingTrack, t: number, ctx: ActingCtx | undefin
   const gesture = layers.at(-1)
   if (layers.length > 1) out.layers = layers
   if (gesture) out.gesture = gesture
-  const on = [postureInto(track, t, out), beatsInto(track, t, out), looksInto(track, t, ctx, out), !!gesture, reachesInto(track, t, ctx, out)].some(Boolean)
+  const on = [postureInto(track, t, out), beatsInto(track, t, out), looksInto(track, t, ctx, out), !!gesture, reachesInto(track, t, ctx, out), swingsInto(track, t, out)].some(Boolean)
   return on ? out : undefined
 }
 
@@ -439,7 +455,8 @@ const VALID: { [K in keyof Omit<ActingTrack, 'seed'>]-?: (e: Record<string, unkn
   gestures: (e) => str(e.id) && num(e.at) && num(e.from) && num(e.to) && num(e.weight) && ['upper', 'arms', 'head'].includes(e.mask as string) && (e.rate === undefined || num(e.rate) && e.rate > 0) && (e.keepHead === undefined || typeof e.keepHead === 'boolean') && (e.relative === undefined || typeof e.relative === 'boolean') && (e.mirror === undefined || typeof e.mirror === 'boolean'),
   beats: (e) => num(e.t) && ['nod', 'shake', 'tilt', 'emphasis', 'breath', 'sigh'].includes(e.kind as string) && num(e.count) && ['quick', 'normal', 'slow'].includes(e.speed as string) && num(e.size),
   looks: (e) => num(e.from) && num(e.to) && num(e.lag) && (e.priority === undefined || num(e.priority)) && obj(e.target) && ((str(e.target.entityId) && !Object.hasOwn(e.target, 'point')) || (vec(e.target.point) && !Object.hasOwn(e.target, 'entityId'))) && (e.style === undefined || ['hold', 'avert', 'dart'].includes(e.style as string)) && (e.twist === undefined || num(e.twist)),
-  reaches: (e) => num(e.from) && num(e.to) && (e.hand === 'L' || e.hand === 'R') && num(e.in) && num(e.out) && obj(e.target) && str(e.target.entityId) && (e.grip === undefined || vec(e.grip)) && ['shoulderL', 'shoulderR', 'handL', 'handR', 'back', 'grip', 'mouth'].includes(e.target.point as string)
+  reaches: (e) => num(e.from) && num(e.to) && (e.hand === 'L' || e.hand === 'R') && num(e.in) && num(e.out) && obj(e.target) && str(e.target.entityId) && (e.grip === undefined || vec(e.grip)) && ['shoulderL', 'shoulderR', 'handL', 'handR', 'back', 'grip', 'mouth'].includes(e.target.point as string),
+  swings: (e) => (e.hand === 'L' || e.hand === 'R') && num(e.from) && num(e.step) && e.step > 0 && Array.isArray(e.angles) && e.angles.every(num)
 }
 
 /** Drop a loaded document's malformed acting (a track's whole field when it isn't one, else each malformed entry); never throws. */

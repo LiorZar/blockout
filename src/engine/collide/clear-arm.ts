@@ -224,7 +224,6 @@ const NO_FRAMES = {} as PoseFrames
  */
 export function clearBotArm(m: MocapDims, pose: MocapPose, side: 'L' | 'R'): MocapPose {
   const vol = mocapVolumes(m)
-  const s = BOT_SIDES[side]
   const arm = vol.armAt(NO_FRAMES, pose).filter((a) => a.side === side)
   const stride = Math.max(1, Math.ceil(arm.length / BOT_POINTS))
   const some = arm.filter((_, i) => i % stride === 0)
@@ -234,6 +233,13 @@ export function clearBotArm(m: MocapDims, pose: MocapPose, side: 'L' | 'R'): Moc
   const palm = palmOf(m, pose, side)
   if (BODY.some((t) => vol.inside(t, palm, NO_FRAMES, pose))) return pose
   if (handInHead(arm.filter((a) => a.part === 'hand').map((a) => vol.depth('head', a.p, NO_FRAMES, pose)))) return pose
+  const { S, axis, sign } = botSwing(pose, side, palm)
+  return swingBotArm(m, pose, side, swingAngle(pts, S, axis, sign, hit))
+}
+
+/** A bot arm's shoulder, its shoulder→palm axis and the sense a swing starts in (down and out; a tie: off the torso's centre line, then the own side). */
+function botSwing(pose: MocapPose, side: 'L' | 'R', palm: V3): { S: V3; axis: V3; sign: number } {
+  const s = BOT_SIDES[side]
   const S = pose.P[s.arm]!
   const E = pose.P[s.fore]!
   const axis = unit(sub(palm, S))
@@ -246,11 +252,64 @@ export function clearBotArm(m: MocapDims, pose: MocapPose, side: 'L' | 'R'): Moc
   }
   const gain = off(STEP) - off(-STEP)
   const sign = Math.abs(downOut) > 1e-9 ? Math.sign(downOut) : Math.abs(gain) > 1e-12 ? Math.sign(gain) : s.out * (elbowAt(STEP).x - elbowAt(-STEP).x) >= 0 ? 1 : -1
-  const h = swingAngle(pts, S, axis, sign, hit) / 2
+  return { S, axis, sign }
+}
+
+/** Fork (collide/): a bot's upper arm, forearm and hand turned `angle` (rad) about its shoulder→palm line (the palm stays put); the same pose for 0. */
+export function swingBotArm(m: MocapDims, pose: MocapPose, side: 'L' | 'R', angle: number): MocapPose {
+  if (angle === 0) return pose
+  const s = BOT_SIDES[side]
+  const S = pose.P[s.arm]!
+  const axis = unit(sub(palmOf(m, pose, side), S))
+  const h = angle / 2
   const q: Quat = [axis.x * Math.sin(h), axis.y * Math.sin(h), axis.z * Math.sin(h), Math.cos(h)]
   const G = [...pose.G]
   for (const b of [s.arm, s.fore, s.hand]) G[b] = qmul(q, pose.G[b]!)
   return rechain(m, pose, localsOf(m, { P: pose.P, G }))
+}
+
+/** Rounds of `settleBotArm`'s search: each adds the skin points the last angle swung into the body. */
+const SETTLE_ROUNDS = 3
+
+/**
+ * Fork (collide/): the swing (rad, for `swingBotArm`) that takes a staged
+ * bot's forearm and hand out of its chest, waist and head as the motion check
+ * finds them, whatever put them there: `clearBotArm`'s swing with every skin
+ * point deciding (a forearm grazing the chest with a few points falls between
+ * an even subsample's), the points a trial angle swings in added and the
+ * search run again. Kept only where it leaves the arm less deep in the body
+ * (with no clear angle, the clearest can be deeper elsewhere); 0 when the arm
+ * is clear, the palm is in the body or the hand is pushed into the head.
+ */
+export function settleBotArm(m: MocapDims, pose: MocapPose, side: 'L' | 'R'): number {
+  const vol = mocapVolumes(m)
+  const arm = vol.armAt(NO_FRAMES, pose).filter((a) => a.side === side)
+  const parts = arm.map((a) => partsFor(a.part))
+  const hit = (t: TorsoPart, q: V3): boolean => vol.inside(t, q, NO_FRAMES, pose, ARM_MARGIN)
+  const palm = palmOf(m, pose, side)
+  const { S, axis, sign } = botSwing(pose, side, palm)
+  const at = (i: number, R?: M3): V3 => (R ? add(S, apply(R, sub(arm[i]!.p, S))) : arm[i]!.p)
+  const inBody = (R?: M3): number[] => arm.flatMap((_, i) => (parts[i]!.some((t) => hit(t, at(i, R))) ? [i] : []))
+  const deepest = (R?: M3): number => {
+    let d = 0
+    for (let i = 0; i < arm.length; i++) for (const t of parts[i]!) d = Math.max(d, vol.depth(t, at(i, R), NO_FRAMES, pose, ARM_MARGIN))
+    return d
+  }
+  const first = inBody()
+  if (!first.length) return 0
+  if (BODY.some((t) => vol.inside(t, palm, NO_FRAMES, pose))) return 0
+  if (handInHead(arm.filter((a) => a.part === 'hand').map((a) => vol.depth('head', a.p, NO_FRAMES, pose)))) return 0
+  const stride = Math.max(1, Math.ceil(arm.length / BOT_POINTS))
+  const chosen = new Set([...arm.keys()].filter((i) => i % stride === 0).concat(first))
+  let angle = 0
+  for (let round = 0; round < SETTLE_ROUNDS; round++) {
+    const idx = [...chosen]
+    angle = swingAngle({ p: idx.map((i) => arm[i]!.p), parts: idx.map((i) => parts[i]!) }, S, axis, sign, hit)
+    const more = inBody(axisAngle(axis, angle)).filter((i) => !chosen.has(i))
+    if (!more.length) break
+    for (const i of more) chosen.add(i)
+  }
+  return deepest(axisAngle(axis, angle)) < deepest() ? angle : 0
 }
 
 /** The joints with the arm's shoulder set to a torso-local rotation (Euler XYZ, as poseFrames builds it; the rest turn taken back out of Z). */

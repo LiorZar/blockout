@@ -12,7 +12,7 @@
 
 import { setBoxes } from './camera-view'
 import { dramaSolids, dramaSupports, framingIssues } from './drama-geometry'
-import { checkMotion, checkMotionSteps, type MotionReport } from '@engine/drama/check'
+import { checkMotion, checkMotionSteps, storeSwings, takeKey, type MotionReport } from '@engine/drama/check'
 import type { CollisionSet } from '@engine/collide/set'
 import { collisionSet } from './collision-set'
 import { validateScript } from '@engine/drama/script'
@@ -128,6 +128,10 @@ function stage(api: DramaStoreApi, scene: Scene, input: DramaScript, check: bool
   const sol = solveDramaMemo(doc, proposed, FPS, { supports: dramaSupports(proposed), solids: dramaSolids(proposed, set), collision: set, ...opts })
   write(sc, doc, sol)
   sc.dramas = old ? sc.dramas!.map((d) => d.id === old.id ? doc : d) : [...(sc.dramas ?? []), doc]
+  // Fork (collide/): the check settles the staged bots' arms out of their bodies; its swings go into the takes.
+  const metrics = check ? metricsOf(sc, doc) : []
+  storeSwings(sc, metrics)
+  for (const r of metrics) delete r.swings
   let written = false
   api.mutate(old ? 'update drama' : 'stage drama', (d) => {
     const at = d.scenes.findIndex((s) => s.id === api.sceneId)
@@ -136,7 +140,23 @@ function stage(api: DramaStoreApi, scene: Scene, input: DramaScript, check: bool
     written = true
   })
   if (!written) throw new Error('Drama could not be written while editing is locked.')
-  return { dramaId: doc.id, entityIds: sol.entityIds, shots: doc.shots.map((s) => ({ id: doc.shotIds[s.id]!, dramaShot: s.id })), report: { ...sol.report, metrics: check ? metricsOf(sc, doc) : [] } }
+  return { dramaId: doc.id, entityIds: sol.entityIds, shots: doc.shots.map((s) => ({ id: doc.shotIds[s.id]!, dramaShot: s.id })), report: { ...sol.report, metrics } }
+}
+
+/**
+ * Fork (collide/): the arm swings a drama's check settled (`dramaMetricsAsync`
+ * on `checked`) written into the scene's takes, one undo step, where a take is
+ * still the one the check read; the reports lose their swings either way.
+ */
+export function settleDramaSwingsIn(api: DramaStoreApi, checked: Scene, reports: MotionReport[]): void {
+  const scene = api.scene()
+  const fresh = scene ? reports.filter((r) => takeKey(scene, r.shotId) !== undefined && takeKey(scene, r.shotId) === takeKey(checked, r.shotId)) : []
+  if (scene && storeSwings(scene, fresh, false))
+    api.mutate('settle arms', (d) => {
+      const at = d.scenes.find((x) => x.id === api.sceneId)
+      if (at) storeSwings(at, fresh)
+    })
+  for (const r of reports) delete r.swings
 }
 
 export function deleteDramaIn(api: DramaStoreApi, dramaId: string): void {

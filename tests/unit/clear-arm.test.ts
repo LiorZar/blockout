@@ -1,7 +1,7 @@
 // Fork addition (2026): the elbow swing that keeps a reaching arm out of its own body (collide/); see MODIFICATIONS.md.
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { mocapVolumes, volumesOf } from '@engine/collide/body'
-import { ARM_MARGIN, clearArm, clearBotArm, targetOutOfBody } from '@engine/collide/clear-arm'
+import { ARM_MARGIN, clearArm, clearBotArm, settleBotArm, swingBotArm, targetOutOfBody } from '@engine/collide/clear-arm'
 import { jointLocals, mocapPose, type MocapPose } from '@engine/mocap/fk'
 import { palmOf, reachArmReport } from '@engine/mocap/reach'
 import { BONE_INDEX } from '@engine/mocap/rig'
@@ -9,10 +9,12 @@ import { clearMocapBodies, registerMocapBody } from '@engine/mocap/registry'
 import { fixtureSource } from './mocap-fixture'
 import { armIntrusion, selfCollisions } from '@engine/collide/self'
 import { mirrorJoints } from '@engine/choreography'
+import { finalSampler } from '@engine/mocap/final-pose'
+import { zeroAct } from '@engine/drama/acting'
 import { personDims, poseEffectors, poseFrames } from '@engine/skeleton'
 import { solveArmIK } from '@engine/weapons'
 import type { PoseFrames } from '@engine/skeleton'
-import type { V3 } from '@engine/types'
+import type { Entity, EntityState, V3 } from '@engine/types'
 
 const MALE = 'person.mannequinMale'
 const d = personDims(MALE)
@@ -163,4 +165,56 @@ describe('clearBotArm', () => {
       prev = elbow
     }
   }, 60_000)
+})
+
+describe("a staged bot's arm settled out of its body", () => {
+  const BOT = 'person.mocapMale'
+  beforeAll(() => registerMocapBody(BOT, fixtureSource()))
+  afterAll(() => clearMocapBodies())
+  const NO_FRAMES = {} as PoseFrames
+  const e: Entity = { id: 'A', assetId: BOT, name: 'A', transform: { position: { x: 0, y: 0, z: 0 }, rotationY: 0, scale: 1 } }
+  const st: EntityState = { entityId: 'A', position: { x: 0, y: 0, z: 0 }, heading: 0, gait: 'stand', distanceTravelled: 0, speed: 0 }
+  /** The bot standing with these joints (its rig pose), staged by the Drama Director with this acting. */
+  const posed = (overrides: Record<string, number>, acting?: ReturnType<typeof zeroAct>): MocapPose =>
+    finalSampler(e)(st, { gait: 'stand', phase: 0, speed: 0, distance: 0, time: 0, overrides, drama: true, ...(acting ? { acting } : {}) }).pose!
+  /** The deepest the left forearm goes into the chest, waist or head, or the hand into the chest or waist (m). */
+  const into = (p: MocapPose): number => {
+    const vol = mocapVolumes(personDims(BOT).mocap!)
+    let d = 0
+    for (const a of vol.armAt(NO_FRAMES, p)) {
+      if (a.side !== 'L') continue
+      for (const t of a.part === 'hand' ? (['chest', 'waist'] as const) : (['chest', 'waist', 'head'] as const)) d = Math.max(d, vol.depth(t, a.p, NO_FRAMES, p))
+    }
+    return d
+  }
+  /** A left forearm folded into the chest (no reach put it there). */
+  const folded = (): Record<string, number> => {
+    const bd = personDims(BOT)
+    const sh = poseFrames(bd, {}).shoulderL.p
+    return { ...solveArmIK(bd, {}, 'L', { x: sh.x + 0.15, y: sh.y - 0.1, z: sh.z - 0.3 }) }
+  }
+
+  it('swings a folded forearm out, the palm where it was; a clear arm gets no swing', () => {
+    const m = personDims(BOT).mocap!
+    const before = posed(folded())
+    expect(into(before)).toBeGreaterThan(0.01)
+    const angle = settleBotArm(m, before, 'L')
+    expect(angle).not.toBe(0)
+    const after = swingBotArm(m, before, 'L', angle)
+    expect(into(after)).toBeLessThan(ARM_MARGIN / 2)
+    expect(dist(palmOf(m, after, 'L'), palmOf(m, before, 'L'))).toBeLessThan(0.001)
+    const clear = posed({})
+    expect(settleBotArm(m, clear, 'L')).toBe(0)
+    expect(swingBotArm(m, clear, 'L', 0)).toBe(clear)
+  })
+
+  it("the take's stored swing poses the arm as the check settled it, wherever the pose is resolved", () => {
+    const m = personDims(BOT).mocap!
+    const before = posed(folded(), zeroAct())
+    const angle = settleBotArm(m, before, 'L')
+    const stored = posed(folded(), { ...zeroAct(), swing: { L: angle } })
+    const settled = swingBotArm(m, before, 'L', angle)
+    for (let i = 0; i < settled.P.length; i++) expect(dist(stored.P[i]!, settled.P[i]!)).toBeLessThan(1e-9)
+    expect(into(stored)).toBeLessThan(ARM_MARGIN / 2)
+  })
 })

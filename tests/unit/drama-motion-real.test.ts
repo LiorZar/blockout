@@ -4,7 +4,7 @@ import { join, resolve } from 'path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { FBXLoader } from 'three/examples/jsm/loaders/FBXLoader.js'
 import { registerClipTake, registerMocapTemplate } from '@renderer/mocap/library'
-import { checkMotion } from '@engine/drama/check'
+import { checkMotion, storeSwings } from '@engine/drama/check'
 import { validateScript } from '@engine/drama/script'
 import { solveDrama } from '@engine/drama/solve'
 import { segmentHits, solidsFor } from '@engine/drama/clearance'
@@ -82,6 +82,14 @@ describe.skipIf(!HAS_LIBRARY)('the drama test scene on the real library', () => 
       new ShotEvaluator(s, shot).glides()
       glideMs = Math.max(glideMs, performance.now() - g0)
       const report = checkMotion(s, shot, lines)
+      // Fork (collide/): the arm swings the check settled, stored in the take, pose the arms as it measured them.
+      s.shots.push(shot)
+      if (storeSwings(s, [report])) {
+        const again = checkMotion(s, shot, lines)
+        console.log(`[drama-real] ${ds.id} swings: ${report.swings!.length} runs, ${report.swings!.reduce((n, r) => n + r.angles.length, 0)} frames`)
+        if (JSON.stringify(again.swings) !== JSON.stringify(report.swings)) failures.push(`${ds.id} swings change on a re-check`)
+        if (!again.metrics.find((m) => m.id === 'self')!.pass) failures.push(`${ds.id} self fails with its swings stored`)
+      }
       const ev = new ShotEvaluator(s, shot)
       const table = solidsFor(s).find((b) => b.name === 'table')!
       const clashes = new Map<string, number[]>()

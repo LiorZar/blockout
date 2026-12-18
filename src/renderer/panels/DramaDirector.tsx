@@ -90,6 +90,8 @@ export function DramaDirector(): JSX.Element {
       if (sc && doc)
         void dramaMetricsAsync(sc, doc).then((metrics) => {
           if (lastResult !== r || lastDramaId !== r.dramaId || useStore.getState().scene() !== sc) return
+          // Fork (collide/): the arms the check swung out of their bodies go into the takes.
+          useStore.getState().settleDramaSwings(sc, metrics)
           setResult({ ...r, report: { ...r.report, metrics } })
           if (!metrics.length || metrics.some((m) => m.status === 'unavailable')) {
             toast('Motion check incomplete. Review missing shots or actors.', 'info')

@@ -32,8 +32,9 @@ import { ShotEvaluator } from '@engine/evaluate'
 import type { ShotSpec } from '@engine/shot'
 import { GUARD_DISTANCE, type FighterInput, type FightSolution } from '@engine/fight/solve'
 import { solveFightMemo } from '@engine/fight/solve-memo'
-import { deleteDramaIn, stageDramaIn, updateDramaIn, type StageDramaResult } from './drama-store'
+import { deleteDramaIn, settleDramaSwingsIn, stageDramaIn, updateDramaIn, type StageDramaResult } from './drama-store'
 import type { DramaSolveOpts } from '@engine/drama/solve'
+import type { MotionReport } from '@engine/drama/check'
 import type { DramaScript } from '@engine/types'
 import { nextLabelColor } from '@engine/palette'
 import { handFor, holdError, putInHand, setDown, weaponSpec, weaponsInHand } from '@engine/weapons'
@@ -223,6 +224,8 @@ interface BlockoutState {
   updateDrama(dramaId: string, script: DramaScript, check?: boolean): StageDramaResult
   /** Fork (natural-motion): forget a drama (its marks stay). */
   deleteDrama(dramaId: string): void
+  /** Fork (collide/): write the arm swings a drama's motion check settled into its takes (one undo step; drama-store.ts). */
+  settleDramaSwings(checked: Scene, reports: MotionReport[]): void
   /** Arm floor placement for a fight (the Choreographer's Stage fight). */
   armFightPlacement(input: Omit<StageFightInput, 'at'>): void
   /**
@@ -1513,6 +1516,10 @@ export const useStore = create<BlockoutState>((set, get) => ({
 
   updateDrama(dramaId, script, check) {
     return updateDramaIn({ scene: () => get().scene(), sceneId: get().sceneId, mutate: (l, fn) => get().mutate(l, fn, { coalesce: false }) }, dramaId, script, undefined, check)
+  },
+
+  settleDramaSwings(checked, reports) {
+    settleDramaSwingsIn({ scene: () => get().scene(), sceneId: get().sceneId, mutate: (l, fn) => get().mutate(l, fn, { coalesce: false }) }, checked, reports)
   },
 
   deleteDrama(dramaId) {

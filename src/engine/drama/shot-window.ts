@@ -55,7 +55,7 @@ export function shotWindow(ev: ShotEvaluator): { visible: Set<string>; tracks: E
     })
     const a = tr.acting
     const acting: ActingTrack | undefined = a && {
-      seed: a.seed, looks: spans(a.looks), gestures: spans(a.gestures), reaches: spans(a.reaches), posture: spans(a.posture),
+      seed: a.seed, looks: spans(a.looks), gestures: spans(a.gestures), reaches: spans(a.reaches), posture: spans(a.posture), swings: a.swings,
       beats: a.beats?.flatMap((b) => {
         const { from, to } = beatWindow(b)
         const first = seen.find((v) => v.t >= from && v.t < to)
