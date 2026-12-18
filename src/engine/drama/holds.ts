@@ -11,6 +11,9 @@
 
 import { reachWeight } from './acting'
 import type { FinalPose } from '../mocap/final-pose'
+import { effectorsOf, jointLocals, mocapPose, poseFramesOf, type MocapDims } from '../mocap/fk'
+import { BONE_INDEX, type MocapRig } from '../mocap/rig'
+import { boneSkin, supportPoints } from '../mocap/surface'
 import { personDims, poseEffectors, poseFrames, toWorld, type PersonDims } from '../skeleton'
 import type { BlockingTake, Entity, EntityState, HoldSpan, ReachPoint, V3 } from '../types'
 
@@ -24,6 +27,44 @@ const BACK = 0.12
 /** The mouth's point under the head's centre and in front of it (m). */
 const MOUTH_DOWN = 0.12
 const MOUTH_FWD = 0.12
+/** Fork (collide/): how far a bot's palm stays in front of its face at the mouth (m, at k = 1): a closed hand's depth, so the hand stops at the face. */
+export const MOUTH_GAP = 0.045
+/** The face a hand at the mouth spans: from 2 cm under the mouth to 8 cm over it, 2.5 cm either side of the middle (m). */
+const FACE_UNDER = 0.02
+const FACE_OVER = 0.08
+const FACE_SIDE = 0.025
+const FACES = new WeakMap<MocapRig, Map<string, number>>()
+
+/**
+ * Fork (collide/): how far a bot's face reaches in front of its head's
+ * centre over the mouth, in its rest pose (its head skin, or the head's
+ * support points without one); cached per rig, height and build.
+ */
+function faceForward(m: MocapDims): number {
+  let byRig = FACES.get(m.rig)
+  if (!byRig) FACES.set(m.rig, (byRig = new Map()))
+  const key = `${m.k}|${m.w ?? 1}`
+  let f = byRig.get(key)
+  if (f === undefined) {
+    const pose = mocapPose(m, jointLocals({}))
+    const frames = poseFramesOf(m, pose)
+    const r = frames.head.r
+    const o = effectorsOf(m, frames).head
+    const points = boneSkin(m, pose, new Set([BONE_INDEX.Head]))?.p ?? supportPoints(m, pose).filter((q) => q.bone === BONE_INDEX.Head).map((q) => q.p)
+    f = -Infinity
+    for (const p of points) {
+      const dx = p.x - o.x
+      const dy = p.y - o.y
+      const dz = p.z - o.z
+      const down = -(dx * r[1]! + dy * r[4]! + dz * r[7]!)
+      if (down < MOUTH_DOWN - FACE_OVER || down > MOUTH_DOWN + FACE_UNDER || Math.abs(dx * r[0]! + dy * r[3]! + dz * r[6]!) > FACE_SIDE) continue
+      f = Math.max(f, -(dx * r[2]! + dy * r[5]! + dz * r[8]!))
+    }
+    if (!Number.isFinite(f)) f = MOUTH_FWD - MOUTH_GAP * m.k
+    byRig.set(key, f)
+  }
+  return f
+}
 
 /** A reach target on a person (world), off its base state. */
 export function reachPoint(state: EntityState, dims: PersonDims, point: ReachPoint, scale = 1, final?: FinalPose): V3 {
@@ -36,9 +77,11 @@ export function reachPoint(state: EntityState, dims: PersonDims, point: ReachPoi
   if (point === 'handL' || point === 'handR') return final?.points[point] ?? world(e[point])
   if (point === 'mouth') {
     // In front of the mouth: under the head's centre, a little forward (a cup or a bite comes here).
+    // Fork (collide/): a bot's palm stays a closed hand's depth in front of its own face, so the hand stops at the face.
     const r = (final?.frames ?? poseFrames(dims, state.joints, state.clip)).head.r
     const head = final?.points.head ?? world(e.head)
-    return toWorld({ x: -r[1]! * MOUTH_DOWN - r[2]! * MOUTH_FWD, y: -r[4]! * MOUTH_DOWN - r[5]! * MOUTH_FWD, z: -r[7]! * MOUTH_DOWN - r[8]! * MOUTH_FWD }, head, state.heading, scale)
+    const fwd = dims.mocap ? Math.max(MOUTH_FWD, faceForward(dims.mocap) + MOUTH_GAP * dims.mocap.k) : MOUTH_FWD
+    return toWorld({ x: -r[1]! * MOUTH_DOWN - r[2]! * fwd, y: -r[4]! * MOUTH_DOWN - r[5]! * fwd, z: -r[7]! * MOUTH_DOWN - r[8]! * fwd }, head, state.heading, scale)
   }
   if (point === 'back') {
     const r = poseFrames(dims, state.joints, state.clip).torso.r

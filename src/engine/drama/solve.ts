@@ -34,7 +34,7 @@ import type { SetBox } from '../camera-clear'
 import { Path, headingOf } from '../path'
 import { personDims, toWorld } from '../skeleton'
 import { targetOutOfBody } from '../collide/clear-arm'
-import { clearSpot } from '../collide/placement'
+import { arrivalCloud, clearSpot } from '../collide/placement'
 import type { CollisionSet } from '../collide/set'
 import type { ActingTrack, ActorMark, BlockingTake, DramaCast, DramaDoc, EmotionId, Entity, HoldSpan, ReachPoint, Scene, V3 } from '../types'
 import { XFADE, hashId, holdLive, livePhase, mulberry32, numberMarks, riseFrom, seatTop, sitOn, stepTurnTime, turnDelta, turnTo, walkTo, type Block } from './blocking'
@@ -199,10 +199,10 @@ export function solveDrama(doc: DramaDoc, scene: Scene, fps: number, opts: Drama
     report.warnings.push({ message: `${label(seat.entity)} blocked by ${hit.name}` })
   }
   const shotAt = (t: number): string => (doc.shots.find((s) => s.start <= t + 1e-9 && t < s.start + s.duration) ?? doc.shots.at(-1))?.id ?? ''
-  /** Fork (collide/): a standing spot out of the set's pieces (moved up to 30 cm), or a warning. */
-  function placed(who: string, body: Body, at: V3, heading: number, t: number, ignore?: string, ok?: (p: V3) => boolean): V3 {
+  /** Fork (collide/): a standing spot out of the set's pieces (moved up to 30 cm), or a warning; `arrival`: a walk's arrival there (`arrivalCloud`). */
+  function placed(who: string, body: Body, at: V3, heading: number, t: number, ignore?: string, ok?: (p: V3) => boolean, arrival?: V3[]): V3 {
     if (!opts.collision) return at
-    const spot = clearSpot(opts.collision, body, at, heading, new Set(ignore ? [ignore] : []), ok)
+    const spot = clearSpot(opts.collision, body, at, heading, new Set(ignore ? [ignore] : []), ok, arrival)
     if ('overlapCm' in spot) report.warnings.push({ message: `${who} stands ${spot.overlapCm.toFixed(1)} cm into ${spot.piece} at ${shotAt(t)}` })
     else if ('piece' in spot) report.did.push(`Moved ${who} ${spot.moved.toFixed(2)} m to clear ${spot.piece}`)
     return spot.at
@@ -380,9 +380,14 @@ export function solveDrama(doc: DramaDoc, scene: Scene, fps: number, opts: Drama
     const pad = radius(p)
     const solids = boxes.filter((b) => b.entityId !== seatId && !segmentHits(b, from.pos, from.pos, pad))
     let path = route(solids, from.pos, to, pad)
+    const tempoTo = (q: V3): number => (dist(from.pos, q) < 0.8 ? 0.85 : Math.max(1, tempoAt(p, s)))
     if (opts.collision && 'via' in path) {
       const last = path.via.at(-1) ?? from.pos
-      const spot = placed(p.who, p.body, to, headingOf({ x: to.x - last.x, y: 0, z: to.z - last.z }), t, seatId, (q) => 'via' in route(solids, from.pos, q, pad))
+      // The walk as it would arrive: its last steps and its settle count at its end (collide/).
+      const ahead = walkTo(from.pos, to, s, { tempo: tempoTo(to), via: path.via })
+      const ends = walkEnds(p, s).ends
+      if (ends.start || ends.stop) ahead.marks.at(-1)!.walkClips = ends
+      const spot = placed(p.who, p.body, to, headingOf({ x: to.x - last.x, y: 0, z: to.z - last.z }), t, seatId, (q) => 'via' in route(solids, from.pos, q, pad), arrivalCloud(p.body, ahead.marks))
       if (spot !== to) {
         to = spot
         path = route(solids, from.pos, to, pad)
@@ -394,7 +399,7 @@ export function solveDrama(doc: DramaDoc, scene: Scene, fps: number, opts: Drama
     }
     const travel = new Path([from.pos, ...path.via, to])
     const dir = travel.headingAt(0)
-    const tempo = dist(from.pos, to) < 0.8 ? 0.85 : Math.max(1, tempoAt(p, s))
+    const tempo = tempoTo(to)
     // A walk leaving at an angle turns first (a travel leg faces its path at once: a snap).
     const turnT = Math.abs(turnDelta(from.heading, dir)) > WALK_TURN ? turnTime(p, from.heading, dir, s) : 0
     const trial = walkTo(from.pos, to, s + turnT, { tempo, via: path.via })
@@ -418,14 +423,8 @@ export function solveDrama(doc: DramaDoc, scene: Scene, fps: number, opts: Drama
     if (turnT > 0) turn(p, dir, s)
     const w = walkTo(from.pos, to, s + turnT, { tempo, via: path.via })
     if (p.clips) {
-      const ends: NonNullable<ActorMark['walkClips']> = {}
-      for (const end of ['start', 'stop'] as const) {
-        const base = end === 'start' ? 'walkStart' : 'walkStop'
-        const requested = base + (p.body.assetId === 'person.mocapFemale' ? 'F' : '')
-        const choice = chooseDramaClip([requested], [], p.acting.seed, `${requested}:${s}`)
-        if (choice.id) ends[end] = choice.id
-        else report.did.push(`${p.who}: missing ${requested} at ${s.toFixed(2)} s; fallback ${p.body.assetId === 'person.mocapFemale' ? 'walkFemale' : 'walk'}`)
-      }
+      const { ends, missing } = walkEnds(p, s)
+      for (const requested of missing) report.did.push(`${p.who}: missing ${requested} at ${s.toFixed(2)} s; fallback ${p.body.assetId === 'person.mocapFemale' ? 'walkFemale' : 'walk'}`)
       if (ends.start || ends.stop) w.marks.at(-1)!.walkClips = ends
     }
     addSeg(p, w, { pos: { ...to }, heading: travel.headingAt(travel.length), posture: 'stand' }, s + turnT)
@@ -433,6 +432,21 @@ export function solveDrama(doc: DramaDoc, scene: Scene, fps: number, opts: Drama
     const settled = w.end + SETTLE
     p.free = settled
     return settled
+  }
+
+  /** A walk's start and stop clips from t (a body without clips has none), and the ones the library lacks. */
+  const walkEnds = (p: Perf, t: number): { ends: NonNullable<ActorMark['walkClips']>; missing: string[] } => {
+    const ends: NonNullable<ActorMark['walkClips']> = {}
+    const missing: string[] = []
+    if (!p.clips) return { ends, missing }
+    for (const end of ['start', 'stop'] as const) {
+      const base = end === 'start' ? 'walkStart' : 'walkStop'
+      const requested = base + (p.body.assetId === 'person.mocapFemale' ? 'F' : '')
+      const choice = chooseDramaClip([requested], [], p.acting.seed, `${requested}:${t}`)
+      if (choice.id) ends[end] = choice.id
+      else missing.push(requested)
+    }
+    return { ends, missing }
   }
 
   /** The stepped turn keeps the blocking clock; a recorded upper body follows it. */

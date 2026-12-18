@@ -1845,3 +1845,8 @@ distribution review, and the ordinary complete third-party compliance review.
   - `insideDepth` stops each later ray at the depth already found, and `firstHit` walks the BVH without allocating (`mesh.ts`).
   - `setCollisions` skips a piece that a body's sample bounds do not reach (`set.ts`).
   - Test: `collide-bot-real` pins the cached skin and depths to the raw skin, asked in either order.
+
+## 2026-12-18 · Scene 3 collisions fixed in the engine (hands at the mouth, walk arrivals)
+
+- **A hand at the mouth stops at the face** (`drama/holds.ts` `reachPoint`): a bot's mouth point sits `MOUTH_GAP` (4.5 cm, a closed hand's depth) in front of its own face (the head skin's furthest point over the mouth in the rest pose, cached per rig, height and build), so a sip or a bite no longer pushes the fist into the chin. Mannequins keep the old point. Test: `drama-mouth`.
+- **A walk's arrival counts in its placement** (`collide/placement.ts` `arrivalCloud`, `clearSpot`'s `arrival`): a walk end is checked with the body's last steps and settle (0.4 s before the arrival mark to 0.35 s after, played through the evaluator with the walk's clips), not only its stand and idle, so an arm swinging into a chair as the walk stops moves the spot. `drama/solve.ts` passes it (`walkEnds` picks the walk clips once for both). Test: `drama-placement` (the 2.4 cm walk now judges the whole arrival; a new walk whose last steps reach a crate the stand clears).

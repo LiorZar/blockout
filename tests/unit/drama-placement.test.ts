@@ -65,6 +65,15 @@ function crateBeside(samples: V3[], into: number): CollisionSet {
 
 const flat = (p: V3, q: V3): number => Math.hypot(p.x - q.x, p.z - q.z)
 
+/** Frame times from `from` to `to` at 24 fps. */
+const times = (from: number, to: number): number[] => Array.from({ length: Math.round((to - from) * 24) + 1 }, (_, i) => from + i / 24)
+
+/** A played walk's arrival: its last steps and its settle (0.4 s before its arrival mark to 0.35 s after). */
+function arriving(p: ReturnType<typeof played>): number[] {
+  const arrive = p.sol.tracks.get(p.sol.entityIds.Son!)!.marks.find((m) => m.gait === 'walk')!.time
+  return times(arrive - 0.4, arrive + 0.35)
+}
+
 describe('drama placement', () => {
   it('moves a body that starts 2.4 cm into a crate to the nearest clear spot', () => {
     const plain = played(doc('Son nod at 1'))
@@ -81,11 +90,40 @@ describe('drama placement', () => {
     const plain = played(doc('Son walk to 1.5, 0 at 0.3'))
     const end = plain.at(3.9)
     expect(flat(end.position, { x: 1.5, y: 0, z: 0 })).toBeLessThan(0.01)
-    const set = crateBeside(end.samples, 0.024)
+    // Its arrival as played (its last steps, its settle and its stand) goes 2.4 cm into the crate.
+    const arrival = arriving(plain)
+    const set = crateBeside([...arrival, 3.9].flatMap((t) => plain.at(t).samples), 0.024)
     const moved = played(doc('Son walk to 1.5, 0 at 0.3'), set)
     expect(moved.sol.report.did.some((d) => /^Moved Son 0\.\d\d m to clear crate$/.test(d)), moved.sol.report.did.join('; ')).toBe(true)
     expect(flat(moved.at(3.9).position, end.position)).toBeLessThanOrEqual(0.3)
-    expect(moved.rows(3.9)).toEqual([])
+    for (const t of [...arriving(moved), 3.9]) expect(moved.rows(t), `${t.toFixed(3)} s`).toEqual([])
+  })
+
+  it('moves a walk whose last steps reach into a crate its stand clears', () => {
+    const plain = played(doc('Son walk to 1.5, 0 at 0.3'))
+    const arrive = arriving(plain)
+    const stand = [...times(arrive.at(-1)! + 0.3, 3.9)].flatMap((t) => plain.at(t).samples)
+    const steps = arrive.flatMap((t) => plain.at(t).samples)
+    // The side where the last steps reach furthest past the stand.
+    const sides = [
+      { k: 'x' as const, s: 1 },
+      { k: 'x' as const, s: -1 },
+      { k: 'z' as const, s: 1 },
+      { k: 'z' as const, s: -1 }
+    ].map((d) => ({ ...d, stand: Math.max(...stand.map((p) => d.s * p[d.k])), steps: Math.max(...steps.map((p) => d.s * p[d.k])) }))
+    const side = sides.reduce((a, b) => (b.steps - b.stand > a.steps - a.stand ? b : a))
+    expect(side.steps - side.stand, JSON.stringify(sides)).toBeGreaterThan(0.05)
+    // A crate on that side that the stand clears and the last steps go 3 cm into.
+    const face = side.s * (side.steps - 0.03)
+    const far = face + side.s * 0.4
+    const lo = { x: -3, y: 0, z: -3 }
+    const hi = { x: 3, y: 1.8, z: 3 }
+    lo[side.k] = Math.min(face, far)
+    hi[side.k] = Math.max(face, far)
+    const set: CollisionSet = { key: 'swing', pieces: [{ entityId: 'crate', name: 'crate', mesh: triMesh(boxTris(lo, hi)) }] }
+    const moved = played(doc('Son walk to 1.5, 0 at 0.3'), set)
+    expect(moved.sol.report.did.some((d) => /^Moved Son 0\.\d\d m to clear crate$/.test(d)), moved.sol.report.did.join('; ')).toBe(true)
+    for (const t of [...arriving(moved), 3.9]) expect(moved.rows(t), `${t.toFixed(3)} s`).toEqual([])
   })
 
   it('warns and leaves a body boxed in on all sides', () => {
