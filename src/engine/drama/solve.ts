@@ -35,7 +35,8 @@ import { Path, headingOf } from '../path'
 import { personDims, toWorld } from '../skeleton'
 import { targetOutOfBody } from '../collide/clear-arm'
 import { arrivalCloud, clearSpot } from '../collide/placement'
-import type { CollisionSet } from '../collide/set'
+import { columnSpans } from '../collide/mesh'
+import type { CollisionSet, SetPiece } from '../collide/set'
 import type { ActingTrack, ActorMark, BlockingTake, DramaCast, DramaDoc, EmotionId, Entity, HoldSpan, ReachPoint, Scene, V3 } from '../types'
 import { XFADE, hashId, holdLive, livePhase, mulberry32, numberMarks, riseFrom, seatTop, sitOn, stepTurnTime, turnDelta, turnTo, walkTo, type Block } from './blocking'
 import { EMOTIONS, lineShape } from './emotions'
@@ -148,12 +149,18 @@ interface Perf {
   free: number
   phase: number
   emotions: { t: number; emotion: EmotionId }[]
-  acting: Required<Omit<ActingTrack, 'seed' | 'swings'>> & { seed: number }
+  acting: Required<Omit<ActingTrack, 'seed' | 'rests' | 'restWays' | 'swings'>> & { seed: number }
   holding: Map<'L' | 'R', string>
   variants: Map<string, string>
 }
 
 const r6 = (t: number): number => Math.round(t * 1e6) / 1e6
+/**
+ * Fork (collide/): where a seated body's table is looked for, in its own frame (m): ±x across, from
+ * `near` to `far` in front, on a `step` grid; a table's top is a solid at most `thick` deep, `low` to
+ * `high` over the seat, under 4 or more columns.
+ */
+const REST_ZONE = { x: 0.6, near: 0.15, far: 0.85, step: 0.02, thick: 0.12, low: 0.1, high: 0.55, columns: 4 }
 const dist = (a: V3, b: V3): number => Math.hypot(a.x - b.x, a.z - b.z)
 const first = (ids: readonly string[]): string | undefined => ids.find((id) => mocapClip(id))
 
@@ -447,6 +454,68 @@ export function solveDrama(doc: DramaDoc, scene: Scene, fps: number, opts: Drama
       else missing.push(requested)
     }
     return { ends, missing }
+  }
+
+  /**
+   * Fork (collide/): the table top in front of a seated body (a static piece's solid top in REST_ZONE, its own
+   * seat left out): its median top and bottom, and the rectangle (its frame) its columns cover, in the world.
+   */
+  function tableBefore(p: Perf, seated: Pose): { top: number; bottom: number; area: { x: number; z: number }[] } | undefined {
+    if (!opts.collision) return undefined
+    const k = p.body.scale ?? 1
+    const seatY = seated.seat ? seatTop(seated.seat.spot, 0, p.body) : 0
+    const z = REST_ZONE
+    const nx = Math.round((2 * z.x) / z.step)
+    const nz = Math.round((z.far - z.near) / z.step)
+    const found = new Map<SetPiece, { x: number; z: number; y0: number; y1: number }[]>()
+    for (let i = 0; i <= nx; i++)
+      for (let j = 0; j <= nz; j++) {
+        const lx = -z.x + i * z.step
+        const lz = -(z.near + j * z.step)
+        const w = toWorld({ x: lx, y: 0, z: lz }, seated.pos, seated.heading, 1)
+        for (const piece of opts.collision.pieces) {
+          if (piece.moving || piece.entityId === seated.seat?.entity.id) continue
+          const top = columnSpans(piece.mesh, w.x, w.z).find((sp) => sp.y1 - sp.y0 <= z.thick * k && sp.y1 >= seatY + z.low * k && sp.y1 <= seatY + z.high * k)
+          if (!top) continue
+          const list = found.get(piece) ?? []
+          list.push({ x: lx, z: lz, y0: top.y0, y1: top.y1 })
+          found.set(piece, list)
+        }
+      }
+    const cols = [...found.values()].reduce<{ x: number; z: number; y0: number; y1: number }[]>((a, b) => (b.length > a.length ? b : a), [])
+    if (cols.length < z.columns) return undefined
+    const median = (v: number[]): number => [...v].sort((a, b) => a - b)[v.length >> 1]!
+    const h = z.step / 2
+    const x0 = Math.min(...cols.map((c) => c.x)) - h
+    const x1 = Math.max(...cols.map((c) => c.x)) + h
+    const z0 = Math.min(...cols.map((c) => c.z)) - h
+    const z1 = Math.max(...cols.map((c) => c.z)) + h
+    const corner = (x: number, cz: number): { x: number; z: number } => {
+      const w = toWorld({ x, y: 0, z: cz }, seated.pos, seated.heading, 1)
+      return { x: r6(w.x), z: r6(w.z) }
+    }
+    return { top: r6(median(cols.map((c) => c.y1))), bottom: r6(median(cols.map((c) => c.y0))), area: [corner(x0, z0), corner(x1, z0), corner(x1, z1), corner(x0, z1)] }
+  }
+
+  /** Fork (collide/): a bot's table tops, one per span it sits (from its sit-down to the end of its rise). */
+  function restsOf(p: Perf): NonNullable<ActingTrack['rests']> {
+    const out: NonNullable<ActingTrack['rests']> = []
+    if (!opts.collision || !p.clips) return out
+    let seated: Pose | undefined = p.start.posture === 'sit' ? p.start : undefined
+    let from = 0
+    const close = (to: number): void => {
+      const table = seated && tableBefore(p, seated)
+      if (table) out.push({ from: r6(from), to: r6(to), ...table })
+      seated = undefined
+    }
+    for (const s of p.segs) {
+      if (s.end.posture === 'sit' && !seated) {
+        seated = s.end
+        from = s.t0
+      } else if (s.end.posture !== 'sit' && seated) close(s.t1)
+    }
+    close(T)
+    return out
   }
 
   /** The stepped turn keeps the blocking clock; a recorded upper body follows it. */
@@ -1090,7 +1159,7 @@ export function solveDrama(doc: DramaDoc, scene: Scene, fps: number, opts: Drama
       report.did.push(`${p.who}: ${g.id} head weight ${g.weight.toFixed(3)} at ${g.from.toFixed(2)} s to keep the turn-speed budget`)
     }
     const beats = a.beats.length ? [...a.beats].sort((x, y) => x.t - y.t) : undefined
-    const acting: ActingTrack = { seed: a.seed, ...pick('posture', byFrom(a.posture)), ...pick('gestures', byFrom(a.gestures)), ...pick('beats', beats), ...pick('looks', byFrom(a.looks)), ...pick('reaches', byFrom(a.reaches)) }
+    const acting: ActingTrack = { seed: a.seed, ...pick('posture', byFrom(a.posture)), ...pick('gestures', byFrom(a.gestures)), ...pick('beats', beats), ...pick('looks', byFrom(a.looks)), ...pick('reaches', byFrom(a.reaches)), ...pick('rests', byFrom(restsOf(p))) }
     tracks.set(p.id, { marks: joined, ...(withActing ? { acting } : {}) })
   }
   for (const [id, position] of seatMoves) tracks.set(id, { marks: [plainMark(0, position, scene.entities.find((e) => e.id === id)!.transform.rotationY, 'stand')] })
@@ -1173,7 +1242,8 @@ export function sliceTake(tracks: ReadonlyMap<string, DramaTrack>, start: number
           ...(a.gestures ? { gestures: a.gestures.filter((s) => near(s.from, s.to)).map((s) => ({ ...s, from: shift(s.from), to: shift(s.to) })) } : {}),
           ...(a.beats ? { beats: a.beats.filter((s) => near(beatWindow(s).from, beatWindow(s).to)).map((s) => ({ ...s, t: shift(s.t) })) } : {}),
           ...(a.looks ? { looks: a.looks.filter((s) => near(s.from, s.to)).map((s) => ({ ...s, from: shift(s.from), to: shift(s.to) })) } : {}),
-          ...(a.reaches ? { reaches: a.reaches.filter((s) => near(s.from, s.to)).map((s) => ({ ...s, from: shift(s.from), to: shift(s.to) })) } : {})
+          ...(a.reaches ? { reaches: a.reaches.filter((s) => near(s.from, s.to)).map((s) => ({ ...s, from: shift(s.from), to: shift(s.to) })) } : {}),
+          ...(a.rests ? { rests: a.rests.filter((s) => near(s.from, s.to)).map((s) => ({ ...s, from: shift(s.from), to: shift(s.to) })) } : {})
         }
       : undefined
     out.tracks.push({ entityId, marks, ...(acting ? { acting } : {}), ...(tr.holds ? { holds: tr.holds.map((h) => ({ ...h, from: shift(h.from), to: shift(h.to) })) } : {}) })

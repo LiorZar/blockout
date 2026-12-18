@@ -224,7 +224,7 @@ interface BlockoutState {
   updateDrama(dramaId: string, script: DramaScript, check?: boolean): StageDramaResult
   /** Fork (natural-motion): forget a drama (its marks stay). */
   deleteDrama(dramaId: string): void
-  /** Fork (collide/): write the arm swings a drama's motion check settled into its takes (one undo step; drama-store.ts). */
+  /** Fork (collide/): write the arm swings and ways out of the table a drama's motion check settled into its takes (one undo step; drama-store.ts). */
   settleDramaSwings(checked: Scene, reports: MotionReport[]): void
   /** Arm floor placement for a fight (the Choreographer's Stage fight). */
   armFightPlacement(input: Omit<StageFightInput, 'at'>): void

@@ -431,6 +431,30 @@ export function swingsInto(track: ActingTrack, t: number, out: ActState): boolea
   return on
 }
 
+/** Fork (collide/): the table top a seated performer's forearms rest on at t, in its own frame, and the planned way out per arm (how far round the edge, on a flip). */
+export function restsInto(track: ActingTrack, t: number, ctx: ActingCtx | undefined, out: ActState): boolean {
+  if (!ctx || !track.rests?.length) return false
+  const r = track.rests.find((x) => t >= x.from && t <= x.to)
+  if (!r) return false
+  const s = ctx.scale ?? 1
+  const y = ctx.self.position.y
+  out.rest = {
+    top: (r.top - y) / s,
+    bottom: (r.bottom - y) / s,
+    area: r.area.map((p) => {
+      const l = toLocal(ctx, { x: p.x, y, z: p.z })
+      return { x: l.x, z: l.z }
+    })
+  }
+  for (const w of track.restWays ?? []) {
+    if (t < w.from || t > w.to) continue
+    ;(out.rest.over ??= {})[w.hand] = w.over
+    if (w.flip) (out.rest.round ??= {})[w.hand] = w.to > w.from ? (t - w.from) / (w.to - w.from) : 1
+    else if (out.rest.round) delete out.rest.round[w.hand]
+  }
+  return true
+}
+
 /** A performer's acting at take time t, or undefined when no layer is on. */
 export function actingAt(track: ActingTrack, t: number, ctx: ActingCtx | undefined): ActState | undefined {
   const out = zeroAct()
@@ -438,7 +462,7 @@ export function actingAt(track: ActingTrack, t: number, ctx: ActingCtx | undefin
   const gesture = layers.at(-1)
   if (layers.length > 1) out.layers = layers
   if (gesture) out.gesture = gesture
-  const on = [postureInto(track, t, out), beatsInto(track, t, out), looksInto(track, t, ctx, out), !!gesture, reachesInto(track, t, ctx, out), swingsInto(track, t, out)].some(Boolean)
+  const on = [postureInto(track, t, out), beatsInto(track, t, out), looksInto(track, t, ctx, out), !!gesture, reachesInto(track, t, ctx, out), restsInto(track, t, ctx, out), swingsInto(track, t, out)].some(Boolean)
   return on ? out : undefined
 }
 
@@ -456,6 +480,8 @@ const VALID: { [K in keyof Omit<ActingTrack, 'seed'>]-?: (e: Record<string, unkn
   beats: (e) => num(e.t) && ['nod', 'shake', 'tilt', 'emphasis', 'breath', 'sigh'].includes(e.kind as string) && num(e.count) && ['quick', 'normal', 'slow'].includes(e.speed as string) && num(e.size),
   looks: (e) => num(e.from) && num(e.to) && num(e.lag) && (e.priority === undefined || num(e.priority)) && obj(e.target) && ((str(e.target.entityId) && !Object.hasOwn(e.target, 'point')) || (vec(e.target.point) && !Object.hasOwn(e.target, 'entityId'))) && (e.style === undefined || ['hold', 'avert', 'dart'].includes(e.style as string)) && (e.twist === undefined || num(e.twist)),
   reaches: (e) => num(e.from) && num(e.to) && (e.hand === 'L' || e.hand === 'R') && num(e.in) && num(e.out) && obj(e.target) && str(e.target.entityId) && (e.grip === undefined || vec(e.grip)) && ['shoulderL', 'shoulderR', 'handL', 'handR', 'back', 'grip', 'mouth'].includes(e.target.point as string),
+  rests: (e) => num(e.from) && num(e.to) && num(e.top) && num(e.bottom) && Array.isArray(e.area) && e.area.length >= 3 && e.area.every((p) => obj(p) && num(p.x) && num(p.z)),
+  restWays: (e) => (e.hand === 'L' || e.hand === 'R') && num(e.from) && num(e.to) && typeof e.over === 'boolean' && (e.flip === undefined || e.flip === true),
   swings: (e) => (e.hand === 'L' || e.hand === 'R') && num(e.from) && num(e.step) && e.step > 0 && Array.isArray(e.angles) && e.angles.every(num)
 }
 

@@ -128,10 +128,13 @@ function stage(api: DramaStoreApi, scene: Scene, input: DramaScript, check: bool
   const sol = solveDramaMemo(doc, proposed, FPS, { supports: dramaSupports(proposed), solids: dramaSolids(proposed, set), collision: set, ...opts })
   write(sc, doc, sol)
   sc.dramas = old ? sc.dramas!.map((d) => d.id === old.id ? doc : d) : [...(sc.dramas ?? []), doc]
-  // Fork (collide/): the check settles the staged bots' arms out of their bodies; its swings go into the takes.
+  // Fork (collide/): the check settles the staged bots' arms out of their bodies and plans their ways out of the table; both go into the takes.
   const metrics = check ? metricsOf(sc, doc) : []
   storeSwings(sc, metrics)
-  for (const r of metrics) delete r.swings
+  for (const r of metrics) {
+    delete r.swings
+    delete r.restWays
+  }
   let written = false
   api.mutate(old ? 'update drama' : 'stage drama', (d) => {
     const at = d.scenes.findIndex((s) => s.id === api.sceneId)
@@ -144,9 +147,9 @@ function stage(api: DramaStoreApi, scene: Scene, input: DramaScript, check: bool
 }
 
 /**
- * Fork (collide/): the arm swings a drama's check settled (`dramaMetricsAsync`
+ * Fork (collide/): the arm swings (and ways out of the table) a drama's check settled (`dramaMetricsAsync`
  * on `checked`) written into the scene's takes, one undo step, where a take is
- * still the one the check read; the reports lose their swings either way.
+ * still the one the check read; the reports lose them either way.
  */
 export function settleDramaSwingsIn(api: DramaStoreApi, checked: Scene, reports: MotionReport[]): void {
   const scene = api.scene()
@@ -156,7 +159,10 @@ export function settleDramaSwingsIn(api: DramaStoreApi, checked: Scene, reports:
       const at = d.scenes.find((x) => x.id === api.sceneId)
       if (at) storeSwings(at, fresh)
     })
-  for (const r of reports) delete r.swings
+  for (const r of reports) {
+    delete r.swings
+    delete r.restWays
+  }
 }
 
 export function deleteDramaIn(api: DramaStoreApi, dramaId: string): void {

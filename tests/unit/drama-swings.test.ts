@@ -33,7 +33,7 @@ describe('the swings a check writes into the takes', () => {
     scene.shots[0]!.blockingTakeId = take.id
     return scene
   }
-  const report = (scene: Scene, swings?: MotionReport['swings']): MotionReport => ({ shotId: scene.shots[0]!.id, frames: 10, metrics: [], pass: true, ...(swings ? { swings } : {}) })
+  const report = (scene: Scene, swings?: MotionReport['swings'], restWays?: MotionReport['restWays']): MotionReport => ({ shotId: scene.shots[0]!.id, frames: 10, metrics: [], pass: true, ...(swings ? { swings } : {}), ...(restWays ? { restWays } : {}) })
   const trackOf = (scene: Scene) => scene.blocking.find((b) => b.id === 'take1')!.tracks[0]!
 
   it("go into a staged bot's acting track, and a re-check that finds none takes them out", () => {
@@ -46,6 +46,18 @@ describe('the swings a check writes into the takes', () => {
     expect(storeSwings(scene, [report(scene, swings)])).toBe(false)
     expect(storeSwings(scene, [report(scene)])).toBe(true)
     expect(trackOf(scene).acting!.swings).toBeUndefined()
+  })
+
+  it("carry the ways out of the table the check planned, and a take they alone changed is the take it read", () => {
+    const scene = sceneWith(0, { seed: 1 })
+    const key = takeKey(scene, scene.shots[0]!.id)
+    const ways = [{ entityId: 'a', hand: 'R' as const, from: 0.5, to: 1.25, over: false }, { entityId: 'b', hand: 'L' as const, from: 0, to: 1, over: true }]
+    expect(storeSwings(scene, [report(scene, undefined, ways)])).toBe(true)
+    expect(trackOf(scene).acting!.restWays).toEqual([{ hand: 'R', from: 0.5, to: 1.25, over: false }])
+    expect(takeKey(scene, scene.shots[0]!.id)).toBe(key)
+    expect(storeSwings(scene, [report(scene, undefined, ways)])).toBe(false)
+    expect(storeSwings(scene, [report(scene)])).toBe(true)
+    expect(trackOf(scene).acting!.restWays).toBeUndefined()
   })
 
   it('leave a take without a performance, or a track without acting, as it is', () => {

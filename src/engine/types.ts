@@ -325,6 +325,10 @@ export interface ActingTrack {
    * the shoulder→palm line) at `from + k * step` s, linear between; none outside a run (each starts and ends at 0).
    */
   swings?: { hand: 'L' | 'R'; from: number; step: number; angles: number[] }[]
+  /** Fork (collide/): a table's top in front of a seated bot (world: its top and bottom heights, its area as a convex polygon in x, z); the forearms rest on it. */
+  rests?: { from: number; to: number; top: number; bottom: number; area: { x: number; z: number }[] }[]
+  /** Fork (collide/): the way each arm goes out of the table per stretch it is in it (`over` onto the top; `flip`, round its near edge from `over` to the other way), as the motion check planned (collide/table-rest.ts `restWays`). */
+  restWays?: { hand: 'L' | 'R'; from: number; to: number; over: boolean; flip?: true }[]
 }
 
 /**
@@ -348,6 +352,8 @@ export interface ActState {
   reach?: Partial<Record<'L' | 'R', { target: V3; w: number; we?: number }>>
   /** Fork (collide/): the arms' settled swings (rad) at t, after the rest of the acting. */
   swing?: Partial<Record<'L' | 'R', number>>
+  /** Fork (collide/): the table top the forearms rest on, entity-local (collide/table-rest.ts). */
+  rest?: { top: number; bottom: number; area: { x: number; z: number }[]; over?: Partial<Record<'L' | 'R', boolean>>; round?: Partial<Record<'L' | 'R', number>> }
 }
 
 /**

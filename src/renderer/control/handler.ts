@@ -100,7 +100,7 @@ const toRad = (deg: number): number => (deg * Math.PI) / 180
 const toDeg = (rad: number): number => Math.round((rad * 180) / Math.PI)
 const clamp = (v: number, lo: number, hi: number): number => Math.min(hi, Math.max(lo, v))
 
-/** Fork (collide/): a drama's check reports, its settled arm swings written into the takes first. */
+/** Fork (collide/): a drama's check reports, its settled arm swings and ways out of the table written into the takes first. */
 function settled(checked: Scene, reports: MotionReport[]): MotionReport[] {
   useStore.getState().settleDramaSwings(checked, reports)
   return reports

@@ -12,6 +12,8 @@ import { contactCheck, type Contacts } from './contact'
 import { reposed, type FinalPose } from '../mocap/final-pose'
 import type { MocapDims } from '../mocap/fk'
 import { settleBotArm, swingBotArm } from '../collide/clear-arm'
+import { restWays, slabFrame, type SlabFrame } from '../collide/table-rest'
+import { restsInto, zeroAct } from './acting'
 import { bodyVolumes } from '../collide/body'
 import { selfCollisions, SELF_LIMITS, type SelfRow } from '../collide/self'
 import { setCollisions, SET_LIMIT, type CollisionSet, type SetRow } from '../collide/set'
@@ -59,6 +61,8 @@ export interface MotionReport {
   collisions?: (SetRow & { t: number })[]
   /** Fork (collide/): the arm swings a staged bot's take carries for the pose measured (its own and any this check settled), for its acting track. */
   swings?: (NonNullable<ActingTrack['swings']>[number] & { entityId: string })[]
+  /** Fork (collide/): the ways out of their tables the check planned for a staged bot's arms and measured with, for its acting track. */
+  restWays?: (NonNullable<ActingTrack['restWays']>[number] & { entityId: string })[]
   shotId: string
   metrics: MotionMetric[]
   pass: boolean
@@ -104,11 +108,13 @@ export function checkMotion(scene: Scene, shot: Shot, lines: Line[], fps = shot.
 
 /** `checkMotion` a frame at a time: it yields after each frame it samples, so a caller can slice the work. */
 export function* checkMotionSteps(scene: Scene, shot: Shot, lines: Line[], fps = shot.fps, opts: MotionCheckOpts = {}): Generator<void, MotionReport> {
-  const ev = new ShotEvaluator(scene, shot)
   const take = scene.blocking.find((b) => b.id === shot.blockingTakeId) ?? scene.blocking[0]
+  const n = exportFrameCount({ duration: shot.duration, fps }) - 1
+  // Fork (collide/): the staged bots' ways out of their tables, planned on the take without its rests; the check measures with them.
+  const ways = yield* planWays(scene, shot, take, fps, n)
+  const ev = new ShotEvaluator(ways ? withWays(scene, take!, ways) : scene, shot)
   const people = scene.entities.filter((e) => e.assetId.startsWith('person.') && !e.excludeFromExport && (!e.dramaOwner || take?.dramaEntities?.includes(e.id)))
   const dims = new Map<string, PersonDims>(people.map((e) => [e.id, personDims(e.assetId, e.params)]))
-  const n = exportFrameCount({ duration: shot.duration, fps }) - 1
   const contacts = contactCheck(ev, take)
   // Fork (collide/): the staged bots (an acting track in a drama take) whose arms the check settles, and their swings per frame.
   const settles = new Set(take?.performanceStart !== undefined ? take.tracks.filter((tr) => tr.acting).map((tr) => tr.entityId) : [])
@@ -368,7 +374,8 @@ export function* checkMotionSteps(scene: Scene, shot: Shot, lines: Line[], fps =
     ...(selfCollisionRows.length ? { selfCollisions: selfCollisionRows } : {}),
     ...(grazeWorst.size ? { collisionWarnings: [...grazeWorst.values()] } : {}),
     ...(collisionRows.length ? { collisions: collisionRows } : {}),
-    ...(swingAt.size ? { swings: swingRuns(swingAt, n, fps) } : {})
+    ...(swingAt.size ? { swings: swingRuns(swingAt, n, fps) } : {}),
+    ...(ways?.size ? { restWays: [...ways].flatMap(([entityId, list]) => list.map((w) => ({ entityId, ...w }))) } : {})
   }
   return { shotId: shot.id, status: !total ? 'unavailable' : pass ? 'pass' : 'fail', frames: frames.length, speech, walks, contacts: contacts.result, headStepDeg, headWarning, offCamera, ...collide, metrics, pass }
 }
@@ -458,6 +465,50 @@ function settled(m: MocapDims, pose: FinalPose, fails: SelfRow[], stored: Partia
   return { pose: p === pose.pose ? pose : reposed(m, pose, p), swing }
 }
 
+type Ways = Map<string, NonNullable<ActingTrack['restWays']>>
+const OUT: SlabFrame = { in: false, up: 0, down: 0, over: true }
+
+/**
+ * Fork (collide/): each staged bot's ways out of its table per stretch (`restWays`), from its arms' poses in the take
+ * with its rests left out, a frame at a time; undefined when no staged bot rests at a table.
+ */
+function* planWays(scene: Scene, shot: Shot, take: BlockingTake | undefined, fps: number, n: number): Generator<void, Ways | undefined> {
+  const rested = take?.performanceStart !== undefined ? take.tracks.filter((tr) => tr.acting?.rests?.length) : []
+  if (!take || !rested.length) return undefined
+  const bare = new ShotEvaluator(withTracks(scene, take, (tr) => (rested.includes(tr) ? { ...tr, acting: { ...tr.acting!, rests: [], restWays: [] } } : tr)), shot)
+  const bots = rested.flatMap((tr) => {
+    const e = scene.entities.find((x) => x.id === tr.entityId)
+    const dims = e && personDims(e.assetId, e.params)
+    return e && dims?.mocap ? [{ tr, e, dims, m: dims.mocap, L: [] as SlabFrame[], R: [] as SlabFrame[] }] : []
+  })
+  for (let f = 0; f <= n; f++) {
+    const t = Math.min(shot.duration, f / fps)
+    const states = bare.evaluate(t).entities
+    for (const b of bots) {
+      const self = states.find((s) => s.entityId === b.e.id)
+      const act = zeroAct()
+      const pose = self && restsInto(b.tr.acting!, t, { self, dims: b.dims, base: new Map(), scale: b.e.transform.scale }, act) ? bare.finalPoseAt(b.e.id, t, states)?.pose : undefined
+      const reach = (self?.clip?.act ?? self?.acting)?.reach
+      for (const side of ['L', 'R'] as const) {
+        const r = reach?.[side]
+        b[side].push(pose && act.rest ? slabFrame(b.m, pose, side, act.rest, r && (r.w > 0 || (r.we ?? 0) > 0) ? r.target : undefined) : OUT)
+      }
+    }
+    yield
+  }
+  return new Map(bots.map((b) => [b.e.id, (['L', 'R'] as const).flatMap((hand) => restWays(b[hand], fps).map((w) => ({ hand, ...w })))]))
+}
+
+/** A scene whose take has its tracks mapped (the evaluator reads the take from the scene). */
+function withTracks(scene: Scene, take: BlockingTake, map: (tr: BlockingTake['tracks'][number]) => BlockingTake['tracks'][number]): Scene {
+  return { ...scene, blocking: scene.blocking.map((b) => (b === take ? { ...take, tracks: take.tracks.map(map) } : b)) }
+}
+
+/** A scene whose take carries the planned ways (a staged bot with none planned, none). */
+function withWays(scene: Scene, take: BlockingTake, ways: Ways): Scene {
+  return withTracks(scene, take, (tr) => (ways.has(tr.entityId) && tr.acting ? { ...tr, acting: { ...tr.acting, restWays: ways.get(tr.entityId)! } } : tr))
+}
+
 /** Away from zero to 1e-4 rad, so a stored swing never falls short of the clear edge it was settled to. */
 const roundSwing = (a: number): number => (Math.sign(a) * Math.ceil(Math.abs(a) * 1e4 - 1e-6)) / 1e4
 
@@ -480,18 +531,18 @@ function swingRuns(swingAt: Map<string, Record<'L' | 'R', number[]>>, n: number,
   return out
 }
 
-/** Fork (collide/): a shot's take as the check reads it, its swings left out (a take the swings alone changed is the same take). */
+/** Fork (collide/): a shot's take as the check reads it, its swings and ways left out (a take they alone changed is the same take). */
 export function takeKey(scene: Scene, shotId: string): string | undefined {
   const shot = scene.shots.find((s) => s.id === shotId)
   const take: BlockingTake | undefined = shot && scene.blocking.find((b) => b.id === shot.blockingTakeId)
-  return take && JSON.stringify(take, (k, v: unknown) => (k === 'swings' ? undefined : v))
+  return take && JSON.stringify(take, (k, v: unknown) => (k === 'swings' || k === 'restWays' ? undefined : v))
 }
 
 /**
- * Fork (collide/): each report's swings written into its shot's take, in
- * place: a staged bot's acting track gets the runs found for it, and loses
- * its own when none were. Whether any track changed; `write: false` only
- * tells.
+ * Fork (collide/): each report's swings and ways out of the table written
+ * into its shot's take, in place: a staged bot's acting track gets the ones
+ * found for it, and loses its own when none were. Whether any track changed;
+ * `write: false` only tells.
  */
 export function storeSwings(scene: Scene, reports: MotionReport[], write = true): boolean {
   let changed = false
@@ -503,11 +554,14 @@ export function storeSwings(scene: Scene, reports: MotionReport[], write = true)
     for (const tr of take.tracks) {
       if (!tr.acting) continue
       const runs = (r.swings ?? []).filter((s) => s.entityId === tr.entityId).map((s) => ({ hand: s.hand, from: s.from, step: s.step, angles: s.angles }))
-      if (JSON.stringify(runs) === JSON.stringify(tr.acting.swings ?? [])) continue
+      const ways = (r.restWays ?? []).filter((w) => w.entityId === tr.entityId).map((w) => ({ hand: w.hand, from: w.from, to: w.to, over: w.over, ...(w.flip ? { flip: true as const } : {}) }))
+      if (JSON.stringify(runs) === JSON.stringify(tr.acting.swings ?? []) && JSON.stringify(ways) === JSON.stringify(tr.acting.restWays ?? [])) continue
       changed = true
       if (!write) return true
       if (runs.length) tr.acting.swings = runs
       else delete tr.acting.swings
+      if (ways.length) tr.acting.restWays = ways
+      else delete tr.acting.restWays
     }
   }
   return changed

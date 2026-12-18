@@ -13,6 +13,7 @@ import type { ActMask, ActState, V3 } from '../types'
 import { clipPose, clipSample, mocapClip, poseLocals, sampleLocals, withExtras } from './clip'
 import { poseFramesOf, type MocapDims, type MocapPose } from './fk'
 import { reachArm } from './reach'
+import { liftHand, restSide } from '../collide/table-rest'
 import { qconj, qeuler, qmul, qrot, qslerp, qswing, vadd, vscale, type Quat } from './quat'
 import { BONE_INDEX, MOCAP_BONES, type MocapBone, type MocapRig } from './rig'
 
@@ -146,9 +147,12 @@ export function actPose(m: MocapDims, pose: MocapPose, act: ActState): MocapPose
   for (const g of heads) gestureLocals(m, out, local, g)
   if (heads.length) out = rechain(m, pose, local, xlocal)
   // A reaching hand last: on the acted body.
+  // Fork (collide/): from the arm rested on a table's top, so the reach blends from where the arm lies.
   for (const side of ['L', 'R'] as const) {
     const r = act.reach?.[side]
-    if (r && (r.w > 0 || (r.we ?? 0) > 0)) out = reachArm(m, out, side, r.target, r.w, r.we ?? r.w)
+    if (!r || !(r.w > 0 || (r.we ?? 0) > 0)) continue
+    if (act.rest) out = restSide(m, out, side, act.rest)
+    out = reachArm(m, out, side, r.target, r.w, r.we ?? r.w)
   }
   // Ownership closes the fingers after masked takes; it never moves the
   // wrist or the palm on which the exact prop contact depends.
@@ -161,5 +165,14 @@ export function actPose(m: MocapDims, pose: MocapPose, act: ActState): MocapPose
     }
     out = withExtras(m, out, fingers)
   }
+  // Fork (collide/): a forearm over a table rests on its top; a hand on a reach keeps its palm on the target and
+  // turns its fingers up out of the top, and its arm rests until the palm is nearly there (the arm's blend, its elbow
+  // ahead, would dip it in); round the table's edge where its way out changes.
+  if (act.rest)
+    for (const side of ['L', 'R'] as const) {
+      const r = act.reach?.[side]
+      if (r && r.w > 0) out = liftHand(m, out, side, act.rest, r.w)
+      out = restSide(m, out, side, act.rest, 1 - (r?.w ?? 0) ** 8)
+    }
   return out
 }
