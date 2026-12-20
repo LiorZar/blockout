@@ -19,8 +19,8 @@ const root = resolve(__dirname, '../..')
 const tools = JSON.parse(readFileSync(resolve(root, 'mcp/tools.json'), 'utf-8')) as ToolDef[]
 const handlerSrc = readFileSync(resolve(root, 'src/renderer/control/handler.ts'), 'utf-8')
 
-const READ_ONLY = ['get_state', 'list_assets', 'list_action_presets', 'list_sequence_styles', 'list_choreography_options', 'list_motion_presets', 'list_camera_moves', 'list_presets', 'screenshot', 'list_weapons']
-const DESTRUCTIVE = ['delete_entity', 'clear_camera_marks', 'remove_scan']
+const READ_ONLY = ['get_state', 'list_assets', 'list_action_presets', 'list_sequence_styles', 'list_choreography_options', 'list_motion_presets', 'list_camera_moves', 'list_presets', 'screenshot', 'list_weapons', 'list_sounds']
+const DESTRUCTIVE = ['delete_entity', 'clear_camera_marks', 'remove_scan', 'remove_sound']
 
 describe('MCP tool catalog', () => {
   it('every tool is well-formed', () => {
@@ -55,6 +55,14 @@ describe('MCP tool catalog', () => {
     for (const name of ['stage_drama', 'update_drama', 'get_drama', 'delete_drama', 'list_drama_verbs', 'check_motion']) expect(byName.has(name), name).toBe(true)
     for (const name of ['get_drama', 'list_drama_verbs', 'check_motion']) expect(byName.get(name)?.annotations?.readOnlyHint, name).toBe(true)
     expect(byName.get('delete_drama')?.annotations?.destructiveHint).toBe(true)
+  })
+
+  // Fork (sound): sounds on a shot's timeline.
+  it('has the sound tools', () => {
+    const byName = new Map(tools.map((t) => [t.name, t]))
+    for (const name of ['add_sound', 'list_sounds', 'move_sound', 'remove_sound']) expect(byName.has(name), name).toBe(true)
+    expect(byName.get('list_sounds')?.annotations?.readOnlyHint).toBe(true)
+    expect(byName.get('remove_sound')?.annotations?.destructiveHint).toBe(true)
   })
 
   it('catalog and renderer handler cover each other', () => {

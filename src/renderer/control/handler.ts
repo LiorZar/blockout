@@ -49,6 +49,9 @@ import { checkMotionSteps, type MotionReport } from '@engine/drama/check'
 import { arrivalHeading, collisionSet, placementWarning } from '../collision-set'
 import { dramaMetricsAsync, dramaResult, type DramaStoreApi } from '../drama-store'
 import { applyFloorPlanIn, getFloorPlanIn } from '../floor-plan-store'
+import { shotSounds } from '@engine/sound' // fork (sound)
+import { normalizeProjectRelativePath } from '../../shared/portable-paths'
+import { getSoundPlayer } from '../sound/player'
 
 type Params = Record<string, unknown>
 type ControlResult = { ok: boolean; data?: unknown; error?: string }
@@ -151,6 +154,16 @@ function settleAfterPlan(): void {
     const kept = sel.entityIds.filter(alive)
     if (kept.length < sel.entityIds.length) st.setSelection(kept.length ? { kind: 'entities', entityIds: kept } : null)
   }
+}
+
+/** Fork (sound): the shot (or draft) a sound tool acts on: the given id, else the selected shot. */
+function soundShot(shotId: string | undefined): Shot {
+  const st = useStore.getState()
+  const scene = st.scene()
+  const id = shotId ?? st.shotId
+  const shot = scene?.shots.find((sh) => sh.id === id) ?? scene?.drafts?.find((sh) => sh.id === id)
+  if (!shot) throw new Error(shotId ? `No shot "${shotId}" in the current scene.` : 'No shot selected.')
+  return shot
 }
 
 function requireDoc(): void {
@@ -1472,6 +1485,64 @@ async function execute(action: string, params: Params): Promise<unknown> {
       })
       if (!attached) throw new Error('No active shot to attach the reference to.')
       return { attached: true, handoffVersion: 1, path: imported.relativePath, mode, opacity }
+    }
+
+    // Fork (sound): sound clips on a shot (editor playback only; exports stay silent).
+    case 'add_sound': {
+      requireDoc()
+      const given = str(params, 'path') ?? ''
+      if (!given) throw new Error('path is required.')
+      const shot = soundShot(str(params, 'shotId'))
+      const folder = useStore.getState().projectFolder
+      if (!folder) throw new Error('No project folder — save the project first.')
+      let path = normalizeProjectRelativePath(given)
+      if (path === null) path = (await window.blockout.importSound(folder, given)).relativePath
+      else {
+        try {
+          await window.blockout.readProjectFile(folder, path)
+        } catch {
+          throw new Error(`"${path}" isn't in the project folder.`)
+        }
+      }
+      const start = flt(params, 'start') ?? Math.round(useStore.getState().time * 100) / 100
+      const clip = useStore.getState().addSound({
+        shotId: shot.id,
+        path,
+        start,
+        gain: flt(params, 'gain'),
+        offset: flt(params, 'offset'),
+        label: str(params, 'label')
+      })
+      return { shotId: shot.id, clip }
+    }
+
+    case 'list_sounds': {
+      requireDoc()
+      const scene = useStore.getState().scene()
+      const shot = soundShot(str(params, 'shotId'))
+      const player = getSoundPlayer()
+      const sounds = scene ? shotSounds(scene, shot) : []
+      player?.prepare(sounds.map((c) => c.path), useStore.getState().projectFolder ?? undefined)
+      return { shotId: shot.id, sounds: sounds.map((c) => ({ ...c, seconds: player?.length(c.path), broken: player?.broken().has(c.path) || undefined })) }
+    }
+
+    case 'move_sound': {
+      requireDoc()
+      const id = str(params, 'id')
+      const start = flt(params, 'start')
+      if (!id || start === undefined) throw new Error('id and start are required.')
+      const shot = soundShot(str(params, 'shotId'))
+      useStore.getState().updateSound(shot.id, id, { start })
+      return { shotId: shot.id, id, start }
+    }
+
+    case 'remove_sound': {
+      requireDoc()
+      const id = str(params, 'id')
+      if (!id) throw new Error('id is required.')
+      const shot = soundShot(str(params, 'shotId'))
+      useStore.getState().removeSound(shot.id, id)
+      return { shotId: shot.id, removed: id }
     }
 
     case 'new_scene': {

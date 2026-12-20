@@ -163,6 +163,8 @@ when Blockout's tools aren't available (for example, port 17480 is taken).
 | `set_scan_transform` | `scanId, position?, rotationDeg?, scale?, visible?, flipped?` | Position / rotate / scale / show-hide an imported scan; `flipped` rights upside-down .splat exports. Omitted fields unchanged. |
 | `remove_scan` | `scanId` | Remove an imported scan from the current scene. |
 | `set_reference` | `videoPath, handoffVersion?, mode?, opacity?` | Attach a reference clip (copied into `refs/`) as a ghost/PIP underlay. Motion Previs sends independent handoff protocol version `1`; missing version remains accepted for legacy clients. |
+| `add_sound` / `list_sounds` | `path, start?, shotId?, gain?, offset?, label?` / `shotId?` | Fork (sound): put a sound file (mp3, wav, ogg, m4a, aac, flac; an absolute path is copied into `sounds/`) on a shot, default at the playhead, so it plays with the shot in the editor (exports stay silent); list what a shot plays (`kind` `placed`, or `voice` for a drama line's recorded voice) with each file's length. |
+| `move_sound` / `remove_sound` | `id, start, shotId?` / `id, shotId?` | Fork (sound): move or remove a placed sound (a voice follows its drama line). |
 | `new_scene` | `name?` | Add a scene after the last one and switch to it (one empty shot). Returns its scene and shot ids. |
 | `select_scene` / `select_shot` | `sceneId` / `shotId` | Switch scene (to its first shot) or shot; ids are in `get_state` `allScenes`. |
 | `set_lighting` | `preset, sunAzimuthDeg?, sunElevationDeg?, fog?` | One of the 9 lighting presets (`day`, `goldenHour`, `night`, `interiorWarm`, `interiorCool`, `club`, `middaySky`, `goldenHourSky`, `blueHourSky`). |

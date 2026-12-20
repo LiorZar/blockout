@@ -2215,5 +2215,113 @@
     "annotations": {
       "readOnlyHint": true
     }
+  },
+  {
+    "name": "add_sound",
+    "title": "Add a sound to a shot",
+    "description": "Put a sound file (voice, effect, music) on a shot so it plays when the shot plays in the editor (exports stay silent). An absolute path is copied into the project's sounds/ folder; a relative path must already be in the project. Default start: the playhead. Returns the clip.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "Absolute path of an mp3, wav, ogg, m4a, aac or flac file, or a project-relative path."
+        },
+        "start": {
+          "type": "number",
+          "description": "Shot second the sound starts at (may be negative). Default: the playhead."
+        },
+        "shotId": {
+          "type": "string",
+          "description": "Shot (or draft) id; default the selected shot."
+        },
+        "gain": {
+          "type": "number",
+          "description": "0..2, default 1."
+        },
+        "offset": {
+          "type": "number",
+          "description": "Seconds into the file to start from. Default 0."
+        },
+        "label": {
+          "type": "string",
+          "description": "Name on the timeline bar. Default the file name."
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "list_sounds",
+    "title": "List a shot's sounds",
+    "description": "What a shot plays: its placed clips (kind 'placed') and the recorded voices of its drama's lines that fall in the shot (kind 'voice'), each with the file's length once decoded.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "shotId": {
+          "type": "string",
+          "description": "Shot (or draft) id; default the selected shot."
+        }
+      },
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true
+    }
+  },
+  {
+    "name": "move_sound",
+    "title": "Move a sound",
+    "description": "Change the shot second a placed sound starts at. A voice follows its drama line and can't be moved.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Clip id from list_sounds."
+        },
+        "start": {
+          "type": "number",
+          "description": "New start, in shot seconds."
+        },
+        "shotId": {
+          "type": "string",
+          "description": "Shot (or draft) id; default the selected shot."
+        }
+      },
+      "required": [
+        "id",
+        "start"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "remove_sound",
+    "title": "Remove a sound",
+    "description": "Remove a placed sound from a shot (the copied file stays in the project's sounds/ folder).",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Clip id from list_sounds."
+        },
+        "shotId": {
+          "type": "string",
+          "description": "Shot (or draft) id; default the selected shot."
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "destructiveHint": true
+    }
   }
 ]
