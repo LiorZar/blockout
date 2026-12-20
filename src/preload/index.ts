@@ -4,7 +4,7 @@
  * window.blockout — nothing else from Node.
  */
 
-import { contextBridge, ipcRenderer } from 'electron'
+import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import type { ClaraView } from '../shared/clara-types'
 import type { MocapManifest } from '../shared/mocap-library'
 
@@ -32,6 +32,10 @@ export interface BlockoutAPI {
   importAsset(folder: string, sourcePath: string): Promise<{ relativePath: string; name: string }>
   importScan(folder: string, sourcePath: string): Promise<{ relativePath: string; name: string }>
   importReference(folder: string, sourcePath: string): Promise<{ relativePath: string; name: string }>
+  /** Fork (sound): copy a sound file into the project's sounds/ folder. */
+  importSound(folder: string, sourcePath: string): Promise<{ relativePath: string; name: string }>
+  /** Fork (sound): the path of a file dropped on the page (Electron 43 no longer gives File.path). */
+  pathForFile(file: File): string
   readProjectFile(folder: string, relativePath: string): Promise<ArrayBuffer>
   showFolder(path: string): Promise<void>
   openExternal(url: string): Promise<boolean>
@@ -115,6 +119,8 @@ const api: BlockoutAPI = {
   importAsset: (folder, sourcePath) => ipcRenderer.invoke('project:importAsset', folder, sourcePath),
   importScan: (folder, sourcePath) => ipcRenderer.invoke('scan:import', folder, sourcePath),
   importReference: (folder, sourcePath) => ipcRenderer.invoke('project:importReference', folder, sourcePath),
+  importSound: (folder, sourcePath) => ipcRenderer.invoke('project:importSound', folder, sourcePath),
+  pathForFile: (file) => webUtils.getPathForFile(file),
   readProjectFile: (folder, rel) => ipcRenderer.invoke('file:readAbsolute', folder, rel),
   showFolder: (path) => ipcRenderer.invoke('shell:showFolder', path),
   openExternal: (url) => ipcRenderer.invoke('shell:openExternal', url),

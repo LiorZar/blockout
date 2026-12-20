@@ -18,6 +18,7 @@ import { AttachClara } from '@2dl/clara-client'
 import { createClaraController } from './clara'
 import { friendlyFfmpegError, resolveFfmpeg, terminateProcessTree } from './ffmpeg'
 import { sanitizeName } from '../engine/strings'
+import { importSoundFile } from './sound-import'
 import { ffmpegConcatEntry, normalizeProjectRelativePath } from '../shared/portable-paths'
 import { DISTRIBUTION } from '../shared/distribution'
 // Inlined at build time — app.getVersion() reports Electron's own version
@@ -233,6 +234,9 @@ ipcMain.handle('project:importReference', async (_e, folder: string, sourcePath:
   await copyFile(sourcePath, dest)
   return { relativePath: `refs/${name}`, name: sanitizeName(basename(sourcePath, extname(sourcePath))) }
 })
+
+// Fork (sound): copy a sound file into the project's sounds/ folder (reusing an identical copy).
+ipcMain.handle('project:importSound', (_e, folder: string, sourcePath: string) => importSoundFile(folder, sourcePath))
 
 ipcMain.handle('file:readAbsolute', async (_e, folder: string, relativePath: string) => {
   // Only serve files inside the project folder (resolve + separator check
