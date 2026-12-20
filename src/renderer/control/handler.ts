@@ -983,7 +983,7 @@ async function execute(action: string, params: Params): Promise<unknown> {
       // The motion check runs in slices after the staging, so the app keeps drawing.
       const { script, warning } = await importDramaAudio(dramaScriptParam(params, 'stage_drama'), s.projectFolder, window.blockout.importSound)
       const r = s.stageDrama({ script, check: false })
-      if (warning) r.report.warnings.push(warning)
+      if (warning) r.report.warnings.push({ message: warning })
       const sc = useStore.getState().scene()!
       r.report.metrics = await dramaMetricsAsync(sc, sc.dramas!.find((d) => d.id === r.dramaId)!)
       // Fork (collide/): the arms the check swung out of their bodies go into the takes.
@@ -997,7 +997,7 @@ async function execute(action: string, params: Params): Promise<unknown> {
       if (!id) throw new Error('update_drama: dramaId is required (get_state lists the dramas).')
       const { script, warning } = await importDramaAudio(dramaScriptParam(params, 'update_drama'), s.projectFolder, window.blockout.importSound)
       const r = s.updateDrama(id, script, false)
-      if (warning) r.report.warnings.push(warning)
+      if (warning) r.report.warnings.push({ message: warning })
       if (r.audioOnly) return r // Fork (sound): only the voices changed: no solve, nothing to check
       const sc = useStore.getState().scene()!
       r.report.metrics = await dramaMetricsAsync(sc, sc.dramas!.find((d) => d.id === id)!)
