@@ -38,6 +38,7 @@ import { layCameraMove, putSharedMove } from '../camera-move' // fork (street-ki
 import { sharedMove } from '@engine/camera-move-names'
 import type { Entity, EntityState, LightingPresetId, Scene as DocScene, Shot } from '@engine/types'
 import { useStore, selectedEntityIds, releaseHeldBy } from '../store'
+import { getSoundPlayer } from '../sound/player' // fork (sound)
 import { on } from '../bus'
 import { buildAsset, labelSprite, type AnimInput, type BuiltAsset } from './builders'
 import { isShared, sharedLabelSprite, sharedMarkMesh, warmOverlay } from './overlay-cache' // fork (main-thread)
@@ -2328,7 +2329,9 @@ export class SceneManager {
 
     const s = this.currentState()
     if (s.playing && this.shot) {
-      let t = s.time + dt
+      // Fork (sound): with sound playing, the playhead is the audio clock (held back by the output latency), so picture and sound can't drift.
+      const heard = getSoundPlayer()?.position()
+      let t = heard ?? s.time + dt
       if (t >= this.shot.duration) t = 0 // loop
       s.setTime(t)
     }
