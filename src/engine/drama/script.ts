@@ -11,6 +11,7 @@
  */
 
 import type { DramaCast, DramaDoc, DramaLine, DramaScript, DramaShot, EmotionId } from '../types'
+import { normalizeProjectRelativePath } from '../../shared/portable-paths'
 import { tagEmotion } from './emotions'
 
 export type { DramaCast, DramaDoc, DramaLine, DramaScript, DramaShot }
@@ -252,6 +253,7 @@ export function validateScript(raw: unknown): { script: DramaScript | null; erro
     if (!str(l.who) || (cast && !names.has(l.who))) errors.push(`${p}.who: unknown person "${String(l.who)}" (cast: ${[...names].join(', ')})`)
     if (l.to !== undefined && (!str(l.to) || !names.has(l.to))) errors.push(`${p}.to: unknown person "${String(l.to)}"`)
     if (l.still !== undefined && typeof l.still !== 'boolean') errors.push(`${p}.still: a boolean`)
+    if (l.audio !== undefined && typeof l.audio !== 'string') errors.push(`${p}.audio: a string`)
     if (typeof l.text !== 'string') errors.push(`${p}.text: a string`)
     if (!num(l.start) || !num(l.end) || l.end < l.start) errors.push(`${p}.start / end: numbers, end not before start`)
     if (l.emotion !== undefined) {
@@ -296,6 +298,16 @@ export function sanitizeDramas(scene: { dramas?: unknown }): void {
   if (!Array.isArray(scene.dramas)) {
     delete scene.dramas
     return
+  }
+  // Fork (sound): a voice path that isn't inside the project is dropped, never its drama.
+  for (const d of scene.dramas) {
+    if (!obj(d) || !Array.isArray(d.lines)) continue
+    for (const line of d.lines) {
+      if (!obj(line) || line.audio === undefined) continue
+      const path = typeof line.audio === 'string' ? normalizeProjectRelativePath(line.audio) : null
+      if (path === null) delete line.audio
+      else line.audio = path
+    }
   }
   scene.dramas = scene.dramas.filter((d) => obj(d) && str(d.id) && obj(d.shotIds) && validateScript(d).script !== null)
 }

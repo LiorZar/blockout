@@ -404,6 +404,21 @@ export interface ReferenceVideo {
   timeOffset: number
 }
 
+/** Fork (sound): an audio file played in a shot; editor playback only, never in exports or checks. */
+export interface SoundClip {
+  id: string
+  /** Project-relative path (sounds/…). */
+  path: string
+  /** Shot seconds the clip starts at (may be negative: the clip started before the shot). */
+  start: number
+  /** Seconds into the file the clip starts from (default 0). */
+  offset?: number
+  /** 0..2, default 1. */
+  gain?: number
+  /** Shown on the bar; default the file name. */
+  label?: string
+}
+
 export interface Shot {
   id: string
   /** Film-style name, e.g. '1A'. */
@@ -420,6 +435,8 @@ export interface Shot {
   cameraBank?: { name: string; camera: ShotCamera }[]
   notes?: string
   referenceVideo?: ReferenceVideo
+  /** Fork (sound): the sound clips placed on this shot (voices of a drama's lines are derived, engine/sound.ts). */
+  sounds?: SoundClip[]
   /** Set on shots living in scene.drafts: the main shot this is a version of. */
   draftOf?: string
 }
@@ -526,6 +543,8 @@ export interface DramaLine {
   start: number
   end: number
   emotion?: { t: number; emotion: EmotionId }[]
+  /** Fork (sound): project-relative path of the line's recorded voice, played from the line's start. */
+  audio?: string
 }
 
 /** Fork (natural-motion): a storyboard shot: a camera window into the performance (scene seconds). */

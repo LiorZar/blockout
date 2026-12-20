@@ -25,6 +25,7 @@ import { sanitizeClipMarks } from './mocap/clip-marks'
 import { sanitizeActing } from './drama/acting'
 import { sanitizeDramaHolds } from './drama/holds'
 import { sanitizeDramas } from './drama/script'
+import { sanitizeSounds } from './sound'
 
 export const SCHEMA_VERSION = 1 as const
 
@@ -271,6 +272,9 @@ function migrateProject(doc: ProjectDoc): ProjectDoc {
       if (take && typeof take === 'object' && !Number.isFinite(take.performanceStart)) delete take.performanceStart
     sanitizeDramaHolds(scene)
     sanitizeDramas(scene)
+    // Fork (sound): placed sound clips — a bad one is dropped, never its shot.
+    for (const shot of [...(Array.isArray(scene.shots) ? scene.shots : []), ...(Array.isArray(scene.drafts) ? scene.drafts : [])])
+      if (shot && typeof shot === 'object') sanitizeSounds(shot, normalizeProjectRelativePath)
     // Fork (floor plan): the applied plan's doc — malformed → dropped (engine/floor-plan.ts).
     if (!isFloorPlanDoc((scene as { floorPlan?: unknown }).floorPlan)) delete scene.floorPlan
     // Fork: scripted fights (src/engine/fight/) — missing or malformed → [].
