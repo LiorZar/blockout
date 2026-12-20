@@ -269,9 +269,13 @@ export function Timeline(): JSX.Element {
     if (path) await addSoundFile(shot.id, path, Math.round(time * 100) / 100)
   }
   const onDropSound = (e: React.DragEvent<HTMLDivElement>): void => {
-    const files = [...e.dataTransfer.files].filter((f) => isSoundFileName(f.name))
-    if (files.length === 0) return
+    // Fork (sound): a drop of files is always ours, or Electron would navigate the window to the file.
+    if (!e.dataTransfer.types.includes('Files')) return
     e.preventDefault()
+    const dropped = [...e.dataTransfer.files]
+    for (const f of dropped) if (!isSoundFileName(f.name)) useStore.getState().toast(`not a sound file: ${f.name}`, 'error')
+    const files = dropped.filter((f) => isSoundFileName(f.name))
+    if (files.length === 0) return
     const lane = bodyRef.current?.querySelector('.timeline-track-lane')?.getBoundingClientRect()
     const at = lane && lane.width > 0 ? clamp(((e.clientX - lane.left) / lane.width) * duration, 0, duration) : time
     for (const file of files) void addSoundFile(shot.id, window.blockout.pathForFile(file), Math.round(at * 100) / 100)
