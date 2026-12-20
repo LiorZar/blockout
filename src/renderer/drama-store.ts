@@ -21,6 +21,7 @@ import { solveDramaMemo } from '@engine/drama/solve-memo'
 import type { DramaReport, DramaSolution, DramaSolveOpts } from '@engine/drama/solve'
 import { newId } from '@engine/ids'
 import { dramaScene, prepareDrama } from './drama-bindings'
+import { audioOnlyChange } from './sound/drama-audio'
 import type { DramaDoc, DramaScript, ProjectDoc, Scene, Shot } from '@engine/types'
 
 export interface StageDramaResult {
@@ -28,6 +29,8 @@ export interface StageDramaResult {
   entityIds: Record<string, string>
   shots: { id: string; dramaShot: string }[]
   report: DramaReport & { metrics: MotionReport[] }
+  /** Fork (sound): only the lines' voice files changed: nothing was solved, the takes are as they were. */
+  audioOnly?: true
 }
 
 /** The store's parts these actions use. */
@@ -116,7 +119,32 @@ export function updateDramaIn(api: DramaStoreApi, dramaId: string, input: DramaS
   const scene = api.scene()
   const old = scene?.dramas?.find((x) => x.id === dramaId)
   if (!scene || !old) throw new Error(`update_drama: no drama "${dramaId}" in this scene.`)
+  // Fork (sound): adding voices doesn't restage: a re-solve could change motion that was already judged.
+  if (audioOnlyChange(old, input)) return writeVoices(api, old, checked(structuredClone(input)))
   return stage(api, scene, input, check, opts, old)
+}
+
+/** Fork (sound): the lines' `audio` written into the drama, one undo step, and nothing else. */
+function writeVoices(api: DramaStoreApi, old: DramaDoc, input: DramaScript): StageDramaResult {
+  let written = false
+  api.mutate('drama voices', (d) => {
+    const drama = d.scenes.find((s) => s.id === api.sceneId)?.dramas?.find((x) => x.id === old.id)
+    if (!drama) return
+    for (const line of drama.lines) {
+      const audio = input.lines.find((l) => l.id === line.id)?.audio
+      if (audio) line.audio = audio
+      else delete line.audio
+    }
+    written = true
+  })
+  if (!written) throw new Error('Drama voices could not be written while editing is locked.')
+  return {
+    dramaId: old.id,
+    entityIds: Object.fromEntries(old.cast.map((c) => [c.who, dramaEntityId(old, c.who)])),
+    shots: old.shots.map((s) => ({ id: old.shotIds[s.id]!, dramaShot: s.id })),
+    report: { warnings: [], did: ['voices'], metrics: [] },
+    audioOnly: true
+  }
 }
 
 function stage(api: DramaStoreApi, scene: Scene, input: DramaScript, check: boolean, opts?: DramaSolveOpts, old?: DramaDoc): StageDramaResult {

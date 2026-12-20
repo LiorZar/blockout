@@ -17,7 +17,7 @@
 
 import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 
 const args = process.argv.slice(2)
 const flag = (name) => {
@@ -45,11 +45,17 @@ function bodyOf(id) {
   return count(/\b(he|his|him|himself)\b/g) > count(/\b(she|her|hers|herself)\b/g) ? 'person.mocapMale' : 'person.mocapFemale'
 }
 
+/** A line's voice file (<--audio dir>/<lineId>.mp3, as an absolute path), or undefined. */
+function voiceFile(id) {
+  const dir = flag('--audio')
+  const mp3 = dir ? resolve(dir, `${id}.mp3`) : undefined
+  return mp3 && existsSync(mp3) ? mp3 : undefined
+}
+
 /** A voice file's length (s), or undefined. */
 function voiceLength(id) {
-  const dir = flag('--audio')
-  const mp3 = dir ? join(dir, `${id}.mp3`) : undefined
-  if (!mp3 || !existsSync(mp3)) return undefined
+  const mp3 = voiceFile(id)
+  if (!mp3) return undefined
   try {
     const out = execFileSync('ffprobe', ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', mp3], { encoding: 'utf-8' })
     const d = Number(out.trim())
@@ -138,7 +144,8 @@ for (const l of spoken) who.add(l.speaker)
 for (const s of shots) for (const c of s.characters ?? []) who.add(c.characterId)
 const cast = [...who].map((id, i, all) => ({ who: id, assetId: bodyOf(id), start: { x: r2((i - (all.length - 1) / 2) * 1.2), z: 0, heading: 0 }, posture: 'stand' }))
 
-const lines = spoken.map((l) => ({ id: l.id, who: l.speaker, text: l.text, start: times.get(l.id).start, end: times.get(l.id).end }))
+// Fork (sound): a line with a voice file names it; Blockout copies it into the project when the script is staged.
+const lines = spoken.map((l) => ({ id: l.id, who: l.speaker, text: l.text, start: times.get(l.id).start, end: times.get(l.id).end, ...(voiceFile(l.id) ? { audio: voiceFile(l.id) } : {}) }))
 const beats = text.filter((b) => b.kind === 'prose').map((b) => `# prose: ${b.text.replace(/\s+/g, ' ').trim()}`).join('\n')
 const draft = {
   name: scene.title ?? sceneId,

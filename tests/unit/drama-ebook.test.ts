@@ -40,3 +40,16 @@ it('#29 ten 3.30s shots end on frame 792 without moving the voices', () => {
   expect(draft.shots.reduce((n, s) => n + Math.round(s.duration * 24), 0)).toBe(792)
   for (const [i, s] of draft.shots.entries()) if (i) expect(draft.shots[i - 1]!.start + draft.shots[i - 1]!.duration).toBeCloseTo(s.start, 9)
 })
+
+it('writes the voice file for each line it finds', () => {
+  const audio = join(dir, 'voices')
+  mkdirSync(audio)
+  writeFileSync(join(audio, 'S3.mp3'), 'not really an mp3')
+  const file = join(dir, 'voice.json')
+  writeFileSync(file, JSON.stringify(placements))
+  const result = spawnSync(process.execPath, ['scripts/drama-from-ebook.mjs', dir, 'one', '--placement', file, '--audio', audio], { encoding: 'utf8' })
+  expect(result.status).toBe(0)
+  const draft = validateScript(JSON.parse(result.stdout)).script!
+  expect(draft.lines.find((l) => l.id === 'S3')!.audio).toBe(join(audio, 'S3.mp3'))
+  expect(draft.lines.filter((l) => l.audio !== undefined)).toHaveLength(1)
+})

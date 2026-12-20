@@ -13,6 +13,7 @@ import { useStore } from '../store'
 import { DRAMA_VERBS, parseBeats, validateScript } from '@engine/drama/script'
 import type { DramaScript } from '@engine/types'
 import { dramaMetricsAsync, type StageDramaResult } from '../drama-store'
+import { importDramaAudio } from '../sound/drama-audio' // fork (sound)
 
 /** Kept across remounts, as the Fight Director keeps its script. */
 let lastScript: DramaScript | null = null
@@ -66,8 +67,10 @@ export function DramaDirector(): JSX.Element {
         setProblem(errors.join('\n'))
         return
       }
+      // Fork (sound): the lines' voice files are copied into the project before staging.
+      const imported = await importDramaAudio(s, useStore.getState().projectFolder, window.blockout.importSound)
       setProblem(null)
-      setScript(s)
+      setScript(imported)
       setBeats(s.beats)
       setResult(null)
       setDramaId(null)

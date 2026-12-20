@@ -52,6 +52,7 @@ import { applyFloorPlanIn, getFloorPlanIn } from '../floor-plan-store'
 import { shotSounds } from '@engine/sound' // fork (sound)
 import { normalizeProjectRelativePath } from '../../shared/portable-paths'
 import { getSoundPlayer } from '../sound/player'
+import { importDramaAudio } from '../sound/drama-audio'
 
 type Params = Record<string, unknown>
 type ControlResult = { ok: boolean; data?: unknown; error?: string }
@@ -980,7 +981,8 @@ async function execute(action: string, params: Params): Promise<unknown> {
     case 'stage_drama': {
       requireDoc()
       // The motion check runs in slices after the staging, so the app keeps drawing.
-      const r = s.stageDrama({ script: dramaScriptParam(params, 'stage_drama'), check: false })
+      const script = await importDramaAudio(dramaScriptParam(params, 'stage_drama'), s.projectFolder, window.blockout.importSound)
+      const r = s.stageDrama({ script, check: false })
       const sc = useStore.getState().scene()!
       r.report.metrics = await dramaMetricsAsync(sc, sc.dramas!.find((d) => d.id === r.dramaId)!)
       // Fork (collide/): the arms the check swung out of their bodies go into the takes.
@@ -992,7 +994,9 @@ async function execute(action: string, params: Params): Promise<unknown> {
       requireDoc()
       const id = str(params, 'dramaId')
       if (!id) throw new Error('update_drama: dramaId is required (get_state lists the dramas).')
-      const r = s.updateDrama(id, dramaScriptParam(params, 'update_drama'), false)
+      const script = await importDramaAudio(dramaScriptParam(params, 'update_drama'), s.projectFolder, window.blockout.importSound)
+      const r = s.updateDrama(id, script, false)
+      if (r.audioOnly) return r // Fork (sound): only the voices changed: no solve, nothing to check
       const sc = useStore.getState().scene()!
       r.report.metrics = await dramaMetricsAsync(sc, sc.dramas!.find((d) => d.id === id)!)
       useStore.getState().settleDramaSwings(sc, r.report.metrics)
