@@ -12,6 +12,8 @@ import { refightShot, toastRefight, useStore } from '../store'
 import { ShotEvaluator } from '@engine/evaluate'
 import { GAITS } from '@engine/gaits'
 import type { ActorMark, CameraMark, MarkBase, Scene, Shot } from '@engine/types'
+import { SoundLane, addSoundFile } from './SoundLane' // fork (sound)
+import { SOUND_EXTENSIONS, isSoundFileName } from '../../shared/sound-files'
 
 const clamp = (v: number, lo: number, hi: number): number => Math.min(Math.max(v, lo), hi)
 
@@ -46,6 +48,8 @@ export function Timeline(): JSX.Element {
   const selection = useStore((s) => s.selection)
   const setTime = useStore((s) => s.setTime)
   const setPlaying = useStore((s) => s.setPlaying)
+  const muted = useStore((s) => s.muted) // fork (sound)
+  const setMuted = useStore((s) => s.setMuted)
   const setSelection = useStore((s) => s.setSelection)
   const toggleMarkSelected = useStore((s) => s.toggleMarkSelected)
   const mutate = useStore((s) => s.mutate)
@@ -258,10 +262,32 @@ export function Timeline(): JSX.Element {
     if (selection?.kind === 'mark' && selection.markId === markId) setSelection(null)
   }
 
+  /* ------------------------------- sound --------------------------------- */
+  // Fork (sound): a button (file picker) and a drop on the timeline add a sound clip.
+  const onAddSound = async (): Promise<void> => {
+    const path = await window.blockout.pickFile([{ name: 'Sound', extensions: SOUND_EXTENSIONS }])
+    if (path) await addSoundFile(shot.id, path, Math.round(time * 100) / 100)
+  }
+  const onDropSound = (e: React.DragEvent<HTMLDivElement>): void => {
+    const files = [...e.dataTransfer.files].filter((f) => isSoundFileName(f.name))
+    if (files.length === 0) return
+    e.preventDefault()
+    const lane = bodyRef.current?.querySelector('.timeline-track-lane')?.getBoundingClientRect()
+    const at = lane && lane.width > 0 ? clamp(((e.clientX - lane.left) / lane.width) * duration, 0, duration) : time
+    for (const file of files) void addSoundFile(shot.id, window.blockout.pathForFile(file), Math.round(at * 100) / 100)
+  }
+
   const playheadLeft = `${(clamp(time, 0, duration) / duration) * 100}%`
 
   return (
-    <div className="timeline" style={{ height: panelHeight }}>
+    <div
+      className="timeline"
+      style={{ height: panelHeight }}
+      onDragOver={(e) => {
+        if (e.dataTransfer.types.includes('Files')) e.preventDefault()
+      }}
+      onDrop={onDropSound}
+    >
       <div
         className="timeline-resizer"
         onPointerDown={onResizeStart}
@@ -270,6 +296,16 @@ export function Timeline(): JSX.Element {
       <div className="timeline-toolbar">
         <button className="btn small" onClick={() => setPlaying(!playing)}>
           {playing ? '⏸' : '▶'}
+        </button>
+        <button
+          className="btn small"
+          onClick={() => setMuted(!muted)}
+          title={muted ? 'Sound is muted: click to hear the shot' : 'Mute the sound of the shot'}
+        >
+          {muted ? '🔇' : '🔊'}
+        </button>
+        <button className="btn small" onClick={() => void onAddSound()} title="Add a sound file (voice, effect, music) at the playhead, or drop one on the timeline">
+          + Sound
         </button>
         <span className="timeline-time">
           t={time.toFixed(1)}s / {duration.toFixed(1)}s
@@ -376,6 +412,7 @@ export function Timeline(): JSX.Element {
             />
           </div>
         ))}
+        <SoundLane scene={scene} shot={shot} />
         {!anyMarks && (
           <div className="timeline-empty">
             Select the camera or an actor and press M, then click the floor to drop marks.

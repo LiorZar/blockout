@@ -7,7 +7,8 @@
  */
 
 import { create } from 'zustand'
-import type { ProjectDoc, Scene, Shot, Entity, V3, GaitId, AspectId } from '@engine/types'
+import type { ProjectDoc, Scene, Shot, Entity, V3, GaitId, AspectId, SoundClip } from '@engine/types'
+import { normalizeProjectRelativePath } from '../shared/portable-paths' // fork (sound)
 import {
   createProject,
   createScene,
@@ -117,9 +118,9 @@ interface BlockoutState {
   recordControl: 'precise' | 'normal' | 'fast'
   playing: boolean
   time: number
-  dirty: boolean
   /** Fork (sound): playback sound muted (editor only, not in the doc). */
   muted: boolean
+  dirty: boolean
   undoStack: string[]
   redoStack: string[]
   toasts: Toast[]
@@ -159,8 +160,8 @@ interface BlockoutState {
   /* --- playback --- */
   setPlaying(playing: boolean): void
   setTime(time: number): void
-
   setMuted(muted: boolean): void
+
   /* --- document mutations (all undoable) --- */
   mutate(label: string, fn: (doc: ProjectDoc) => void, options?: { coalesce?: boolean }): void
   undo(): void
@@ -300,6 +301,10 @@ interface BlockoutState {
   /** Copy a draft's content back into its main shot. */
   promoteDraft(draftId: string): void
   deleteDraft(draftId: string): void
+  /** Fork (sound): sound clips on a shot (one undo step each; voices of a drama's lines are derived and can't be edited). */
+  addSound(input: { shotId: string; path: string; start: number; label?: string; gain?: number; offset?: number }): SoundClip
+  updateSound(shotId: string, id: string, patch: Partial<Pick<SoundClip, 'start' | 'gain' | 'offset' | 'label'>>): void
+  removeSound(shotId: string, id: string): void
   toast(text: string, kind?: Toast['kind']): void
   dismissToast(id: string): void
   setExportProgress(p: Partial<ExportProgress>): void
@@ -313,6 +318,23 @@ let lastMutateAt = 0
 const COALESCE_MS = 800
 
 /** After restoring a snapshot, make scene/shot ids point at real objects. */
+/** Fork (sound): a shot or draft by id, in any scene. */
+function findShot(doc: ProjectDoc | null, shotId: string): Shot | undefined {
+  for (const scene of doc?.scenes ?? []) {
+    const shot = scene.shots.find((s) => s.id === shotId) ?? scene.drafts?.find((s) => s.id === shotId)
+    if (shot) return shot
+  }
+  return undefined
+}
+
+/** Fork (sound): throws for a voice (derived from its line) and for a clip the shot doesn't hold. */
+function checkSoundId(doc: ProjectDoc | null, shotId: string, id: string): void {
+  if (id.startsWith('voice:')) throw new Error(`"${id}" is a voice: move the line in the drama`)
+  const shot = findShot(doc, shotId)
+  if (!shot) throw new Error(`no shot "${shotId}"`)
+  if (!shot.sounds?.some((c) => c.id === id)) throw new Error(`no sound "${id}" on shot "${shotId}"`)
+}
+
 function reconcileSelection(doc: ProjectDoc, sceneId: string | null, shotId: string | null): {
   sceneId: string | null
   shotId: string | null
@@ -786,6 +808,7 @@ export const useStore = create<BlockoutState>((set, get) => ({
   coachOpen: false,
   playing: false,
   time: 0,
+  muted: false,
   dirty: false,
   undoStack: [],
   redoStack: [],
@@ -808,7 +831,6 @@ export const useStore = create<BlockoutState>((set, get) => ({
       time: 0,
       playing: false
     })
-  muted: false,
   },
 
   loadFromJson(folder, json) {
@@ -954,6 +976,7 @@ export const useStore = create<BlockoutState>((set, get) => ({
     set({ playing })
   },
   setTime: (time) => set({ time }),
+  setMuted: (muted) => set({ muted }),
 
   mutate(label, fn, options) {
     const { doc, undoStack, exportProgress } = get()
@@ -976,7 +999,6 @@ export const useStore = create<BlockoutState>((set, get) => ({
     lastMutateLabel = options?.coalesce === false ? '' : label
     lastMutateAt = now
     if (coalesce) {
-  setMuted: (muted) => set({ muted }),
       // Keep the snapshot taken at the start of the swipe; just move the doc.
       set({ doc: next, dirty: true })
     } else {
@@ -1634,12 +1656,51 @@ export const useStore = create<BlockoutState>((set, get) => ({
       main.cameraBank = draft.cameraBank ? structuredClone(draft.cameraBank) : undefined
       main.notes = draft.notes
       main.referenceVideo = draft.referenceVideo ? { ...draft.referenceVideo } : undefined
+      main.sounds = draft.sounds ? structuredClone(draft.sounds) : undefined
       promotedInto = main.id
     })
     if (promotedInto) {
       set({ shotId: promotedInto, time: 0, playing: false })
       get().toast('Draft promoted — it is now the shot.', 'success')
     }
+  },
+
+  addSound(input) {
+    const found = findShot(get().doc, input.shotId)
+    if (!found) throw new Error(`no shot "${input.shotId}"`)
+    const path = normalizeProjectRelativePath(input.path)
+    if (path === null) throw new Error(`"${input.path}" is not a path inside the project`)
+    if (!Number.isFinite(input.start)) throw new Error('start must be a number')
+    const clip: SoundClip = { id: newId('sound'), path, start: input.start }
+    if (input.offset !== undefined && Number.isFinite(input.offset)) clip.offset = input.offset
+    if (input.gain !== undefined && Number.isFinite(input.gain)) clip.gain = Math.min(2, Math.max(0, input.gain))
+    if (input.label) clip.label = input.label
+    get().mutate('add sound', (doc) => {
+      const shot = findShot(doc, input.shotId)
+      if (shot) shot.sounds = [...(shot.sounds ?? []), clip]
+    })
+    return clip
+  },
+
+  updateSound(shotId, id, patch) {
+    checkSoundId(get().doc, shotId, id)
+    const move = Object.keys(patch).length === 1 && patch.start !== undefined
+    get().mutate(move ? 'move sound' : 'edit sound', (doc) => {
+      const clip = findShot(doc, shotId)?.sounds?.find((c) => c.id === id)
+      if (!clip) return
+      if (patch.start !== undefined && Number.isFinite(patch.start)) clip.start = patch.start
+      if (patch.gain !== undefined && Number.isFinite(patch.gain)) clip.gain = Math.min(2, Math.max(0, patch.gain))
+      if (patch.offset !== undefined && Number.isFinite(patch.offset)) clip.offset = Math.max(0, patch.offset)
+      if (patch.label !== undefined) clip.label = patch.label
+    })
+  },
+
+  removeSound(shotId, id) {
+    checkSoundId(get().doc, shotId, id)
+    get().mutate('remove sound', (doc) => {
+      const shot = findShot(doc, shotId)
+      if (shot?.sounds) shot.sounds = shot.sounds.filter((c) => c.id !== id)
+    })
   },
 
   deleteDraft(draftId) {
