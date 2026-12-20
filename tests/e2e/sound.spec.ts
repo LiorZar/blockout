@@ -25,6 +25,7 @@ interface Clip {
   kind?: string
   seconds?: number
   broken?: boolean
+  offset?: number
 }
 
 async function rpc<T = unknown>(action: string, params: Record<string, unknown> = {}): Promise<T> {
@@ -140,6 +141,46 @@ test('a missing file shows broken and the others still play', async () => {
   await expect(page.locator('.sound-bar.broken')).toHaveCount(1)
   await expect(page.locator('.sound-bar:not(.broken)')).toHaveCount(1)
   await rpc('remove_sound', { id: good.clip.id })
+})
+
+test('a typed offset is kept when the menu closes without a blur', async () => {
+  const added = await rpc<{ clip: Clip }>('add_sound', { path: tonePath, start: 0 })
+  await page.evaluate("window.__blockout.store.getState().setMode('shoot')")
+  const bar = page.locator(`.sound-bar[data-sound-id="${added.clip.id}"]`)
+  await bar.click({ button: 'right' })
+  const input = page.locator('.sound-menu input[type="number"]')
+  await input.fill('0.4')
+  // Click somewhere else: the menu unmounts under the focused input.
+  await page.mouse.click(5, 5)
+  await expect(page.locator('.sound-menu')).toHaveCount(0)
+  await expect.poll(async () => (await listed()).find((c) => c.id === added.clip.id)?.offset).toBeCloseTo(0.4, 5)
+  await rpc('remove_sound', { id: added.clip.id })
+})
+
+test('Enter commits a typed offset', async () => {
+  const added = await rpc<{ clip: Clip }>('add_sound', { path: tonePath, start: 0 })
+  await page.locator(`.sound-bar[data-sound-id="${added.clip.id}"]`).click({ button: 'right' })
+  const input = page.locator('.sound-menu input[type="number"]')
+  await input.fill('0.3')
+  await input.press('Enter')
+  await expect.poll(async () => (await listed()).find((c) => c.id === added.clip.id)?.offset).toBeCloseTo(0.3, 5)
+  await page.mouse.click(5, 5)
+  await rpc('remove_sound', { id: added.clip.id })
+})
+
+test('dropping a file that is not a sound leaves the editor in place', async () => {
+  const before = await page.evaluate('location.href')
+  const result = await page.evaluate(`(() => {
+    const data = new DataTransfer()
+    data.items.add(new File(['hello'], 'notes.txt', { type: 'text/plain' }))
+    const drop = new DragEvent('drop', { dataTransfer: data, bubbles: true, cancelable: true })
+    document.querySelector('.timeline').dispatchEvent(drop)
+    return drop.defaultPrevented
+  })()`)
+  expect(result).toBe(true)
+  expect(await page.evaluate('location.href')).toBe(before)
+  await expect(page.locator('.timeline')).toBeVisible()
+  await expect(page.locator('.toasts', { hasText: 'not a sound file: notes.txt' })).toBeVisible()
 })
 
 test('sounds never change a rendered frame', async () => {

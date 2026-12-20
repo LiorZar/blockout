@@ -60,9 +60,26 @@ export function SoundLane({ scene, shot }: { scene: Scene; shot: Shot }): JSX.El
   const player = getSoundPlayer()
 
   useEffect(() => player?.onChange(() => bump((n) => n + 1)), [player])
+  const offsetRef = useRef<HTMLInputElement>(null)
+  const committed = useRef<{ id: string; value: number } | null>(null)
+  const commitOffset = (clipId: string, current: number): void => {
+    const input = offsetRef.current
+    if (!input) return
+    const offset = Number(input.value)
+    const known = committed.current?.id === clipId ? committed.current.value : current // a close after Enter must not commit twice
+    if (input.value === '' || !Number.isFinite(offset) || offset < 0 || offset === known) return
+    committed.current = { id: clipId, value: offset }
+    useStore.getState().updateSound(shot.id, clipId, { offset })
+  }
   useEffect(() => {
+    committed.current = null
     if (!menu) return
-    const close = (): void => setMenu(null)
+    // The menu unmounts on this pointerdown, and a removed input may never blur: keep what was typed.
+    const close = (): void => {
+      const clip = clips.find((c) => c.id === menu.id)
+      if (clip) commitOffset(clip.id, clip.offset ?? 0)
+      setMenu(null)
+    }
     window.addEventListener('pointerdown', close)
     return () => window.removeEventListener('pointerdown', close)
   }, [menu])
@@ -153,9 +170,10 @@ export function SoundLane({ scene, shot }: { scene: Scene; shot: Shot }): JSX.El
               min={0}
               step={0.1}
               defaultValue={menuClip.offset ?? 0}
-              onBlur={(e) => {
-                const offset = Number(e.currentTarget.value)
-                if (Number.isFinite(offset) && offset !== (menuClip.offset ?? 0)) useStore.getState().updateSound(shot.id, menuClip.id, { offset })
+              ref={offsetRef}
+              onBlur={() => commitOffset(menuClip.id, menuClip.offset ?? 0)}
+              onKeyDown={(e) => {
+                if ('Enter' === e.key) commitOffset(menuClip.id, menuClip.offset ?? 0)
               }}
             />
           </label>
