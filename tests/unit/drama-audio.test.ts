@@ -19,17 +19,22 @@ describe('importDramaAudio', () => {
   it('imports absolute voice paths and keeps project ones', async () => {
     const [a, b] = SCRIPT.lines
     const script = { ...SCRIPT, lines: [{ ...a!, audio: 'C:/v/L1.mp3' }, { ...b!, audio: 'sounds/l2.mp3' }, ...SCRIPT.lines.slice(2)] }
-    const out = await importDramaAudio(script, '/project', importSound)
+    const { script: out, warning } = await importDramaAudio(script, '/project', importSound)
+    expect(warning).toBeUndefined()
     expect(out.lines[0]!.audio).toBe('sounds/l1.mp3')
     expect(out.lines[1]!.audio).toBe('sounds/l2.mp3')
   })
 
   it('returns the script as it is when no line has audio, even with no folder', async () => {
-    expect(await importDramaAudio(SCRIPT, null, importSound)).toBe(SCRIPT)
+    expect(await importDramaAudio(SCRIPT, null, importSound)).toEqual({ script: SCRIPT })
   })
 
-  it('needs a saved project when a line has audio', async () => {
-    await expect(importDramaAudio(withAudio({ [SCRIPT.lines[0]!.id]: 'sounds/x.mp3' }), null, importSound)).rejects.toThrow(/save the project first/)
+  it('with no project folder drops the voices and says so, so the script still stages', async () => {
+    const first = SCRIPT.lines[0]!.id
+    const { script, warning } = await importDramaAudio(withAudio({ [first]: 'C:/v/L1.mp3' }), null, importSound)
+    expect(warning).toMatch(/voices not added: save the project first, then update the drama/)
+    expect(script.lines.some((l) => l.audio !== undefined)).toBe(false)
+    expect(script.lines.map((l) => l.id)).toEqual(SCRIPT.lines.map((l) => l.id))
   })
 
   it('refuses a path that leaves the project', async () => {

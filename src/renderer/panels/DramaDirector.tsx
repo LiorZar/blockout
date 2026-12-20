@@ -68,7 +68,8 @@ export function DramaDirector(): JSX.Element {
         return
       }
       // Fork (sound): the lines' voice files are copied into the project before staging.
-      const imported = await importDramaAudio(s, useStore.getState().projectFolder, window.blockout.importSound)
+      const { script: imported, warning } = await importDramaAudio(s, useStore.getState().projectFolder, window.blockout.importSound)
+      if (warning) toast(`Imported without the voices: ${warning}`, 'info')
       setProblem(null)
       setScript(imported)
       setBeats(s.beats)

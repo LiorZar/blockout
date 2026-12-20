@@ -4,6 +4,13 @@ import { normalizeProjectRelativePath } from '../../shared/portable-paths'
 
 type ImportSound = (folder: string, path: string) => Promise<{ relativePath: string }>
 
+export const NO_FOLDER_WARNING = 'voices not added: save the project first, then update the drama'
+
+export interface DramaAudioImport {
+  script: DramaScript
+  warning?: string
+}
+
 const ABSOLUTE = /^([A-Za-z]:|[\\/])/
 
 /**
@@ -11,10 +18,18 @@ const ABSOLUTE = /^([A-Za-z]:|[\\/])/
  * its project path; a path already inside the project stays as it is. Shared by stage_drama, update_drama and the
  * Drama Director's Import JSON.
  */
-export async function importDramaAudio(script: DramaScript, folder: string | null | undefined, importSound: ImportSound): Promise<DramaScript> {
+export async function importDramaAudio(script: DramaScript, folder: string | null | undefined, importSound: ImportSound): Promise<DramaAudioImport> {
   const wanted = script.lines.filter((l) => typeof l.audio === 'string' && l.audio !== '')
-  if (wanted.length === 0) return script
-  if (!folder) throw new Error('A line has a voice file: save the project first, so it can be copied into the project folder.')
+  if (wanted.length === 0) return { script }
+  if (!folder) {
+    // An unsaved project has no folder to copy into: stage the script without its voices and say so.
+    const lines = script.lines.map((l) => {
+      const rest = { ...l }
+      delete rest.audio
+      return rest
+    })
+    return { script: { ...script, lines }, warning: NO_FOLDER_WARNING }
+  }
   const lines = []
   for (const line of script.lines) {
     if (typeof line.audio !== 'string' || line.audio === '') {
@@ -30,7 +45,7 @@ export async function importDramaAudio(script: DramaScript, folder: string | nul
       lines.push({ ...line, audio: path })
     }
   }
-  return { ...script, lines }
+  return { script: { ...script, lines } }
 }
 
 function canonical(value: unknown): string {
