@@ -118,6 +118,8 @@ interface BlockoutState {
   playing: boolean
   time: number
   dirty: boolean
+  /** Fork (sound): playback sound muted (editor only, not in the doc). */
+  muted: boolean
   undoStack: string[]
   redoStack: string[]
   toasts: Toast[]
@@ -158,6 +160,7 @@ interface BlockoutState {
   setPlaying(playing: boolean): void
   setTime(time: number): void
 
+  setMuted(muted: boolean): void
   /* --- document mutations (all undoable) --- */
   mutate(label: string, fn: (doc: ProjectDoc) => void, options?: { coalesce?: boolean }): void
   undo(): void
@@ -805,6 +808,7 @@ export const useStore = create<BlockoutState>((set, get) => ({
       time: 0,
       playing: false
     })
+  muted: false,
   },
 
   loadFromJson(folder, json) {
@@ -972,6 +976,7 @@ export const useStore = create<BlockoutState>((set, get) => ({
     lastMutateLabel = options?.coalesce === false ? '' : label
     lastMutateAt = now
     if (coalesce) {
+  setMuted: (muted) => set({ muted }),
       // Keep the snapshot taken at the start of the swipe; just move the doc.
       set({ doc: next, dirty: true })
     } else {

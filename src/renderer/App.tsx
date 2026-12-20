@@ -13,6 +13,7 @@ import { ProjectRail } from './panels/ProjectRail'
 import { Timeline } from './panels/Timeline'
 import { DeliverPanel } from './panels/DeliverPanel'
 import { Toasts } from './panels/Toasts'
+import { useSoundPlayer } from './sound/use-sound' // fork (sound)
 import { HelpOverlay, BlockingCoach } from './panels/Help'
 import { ClaraButton } from './panels/ClaraButton'
 import { useNarrowLayout, useOverlayPanels, PanelToggle } from './layout/narrow'
@@ -223,6 +224,7 @@ export function App(): JSX.Element {
 
   useAutosave()
   useKeyboard()
+  useSoundPlayer()
 
   const onSave = useCallback(async () => {
     const json = currentProjectJson()
