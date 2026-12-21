@@ -48,6 +48,8 @@
 - ~~Dragging the shot camera's body with the gizmo leaves the camera preview (PiP) on the old view until the drag ends; it should follow the drag live (Lior's test, 2026-10-24).~~ DONE (the shot camera rides the body while it is dragged; `navigation.spec.ts`)
 - ~~A gizmo drag dies when the Mixamo library finishes loading under it (`swapMocapVisuals` → `syncFromStore` → `syncSelection` detaches the gizmo; found while gating Lior's fixes, `interaction.spec.ts` failed every run against the real library).~~ DONE (a re-sync keeps a drag on the same object)
 - ~~A middle-drag reads its modifier only on the press: holding or releasing Alt / Shift mid-drag doesn't switch between orbit, pan and up / down, and Ctrl + middle-drag pans only through OrbitControls' own fallback (Lior's test, 2026-10-24).~~ DONE (the middle button is navigation.ts's own, its mode read on every move; Ctrl pans like Alt; `navigation.spec.ts`)
+- ~~[Colab Mac seats, 2026-12-21] **The mocap-fights-legacy hash test fails on Apple silicon (arm64).** V8's `Math.sin`, `exp` and `pow` can differ from x64 in the last bit (example: `Math.sin(6.9988352712243795)` ends `…cada` on x64, `…cadb` on the M6), and the test hashes the JSON of the solved tracks, so one bit changes the hash: expected `36a6d5ef5829667f`, got `0aafaa571f4c6ea4` on the M6 under Node 22 and 26. It passes on x64 (Linux, Windows, the Intel Mac). Fix: compare the tracks' numbers with a tolerance, or round them before hashing. Until then Blockout's tests stay off the M6.~~ DONE
+- ~~[Colab Mac seats, 2026-12-21] **`tests/e2e/drama-director.spec.ts:58` is stale:** it expects 40 metrics and gets 50, on Linux and on the Mac alike (the spec lists 8 metrics; the engine emits 10).~~ DONE
 
 ## Features
 

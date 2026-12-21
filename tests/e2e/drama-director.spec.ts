@@ -67,8 +67,8 @@ test('stages the test scene from its drama script', async () => {
   for (const s of script.shots) await expect(page.locator('.rail-shot .rail-label', { hasText: new RegExp(`^${s.id}$`) })).toHaveCount(1)
   const metrics = report.locator('.drama-metric')
   // The notes appear before the sliced motion check has completed.
-  await expect(metrics).toHaveCount(8 * script.shots.length, { timeout: 180_000 })
-  for (const id of ['look', 'head', 'jumps', 'stillness', 'footSlide', 'reach', 'walk', 'glide'])
+  await expect(metrics).toHaveCount(10 * script.shots.length, { timeout: 180_000 })
+  for (const id of ['look', 'head', 'jumps', 'stillness', 'footSlide', 'reach', 'walk', 'glide', 'self', 'collision'])
     await expect(metrics.filter({ hasText: new RegExp('^' + id + ' ') })).toHaveCount(script.shots.length)
   await expect(report.locator('.drama-metric.unavailable')).toHaveCount(0)
   if (LIBRARY) await expect(report.locator('.drama-metric.fail')).toHaveCount(0)
