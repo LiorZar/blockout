@@ -10,6 +10,7 @@ import pngToIco from 'png-to-ico'
 const run = promisify(execFile)
 const root = resolve(import.meta.dirname, '..')
 const source = join(root, 'src', 'renderer', 'assets', 'logo.png')
+const compact = join(root, 'build', 'icon-compact.png')
 const destination = join(root, 'build', 'icon.ico')
 const work = await mkdtemp(join(tmpdir(), 'blockout-icon-'))
 const ffmpegPath = process.env.BLOCKOUT_FFMPEG ||
@@ -21,7 +22,7 @@ try {
   for (const size of sizes) {
     const output = join(work, `icon-${size}.png`)
     await run(ffmpegPath, [
-      '-hide_banner', '-loglevel', 'error', '-y', '-i', source,
+      '-hide_banner', '-loglevel', 'error', '-y', '-i', size < 64 ? compact : source,
       '-vf', `scale=${size}:${size}:flags=lanczos`, '-frames:v', '1', output
     ])
     images.push(output)

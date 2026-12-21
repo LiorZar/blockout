@@ -5,6 +5,9 @@ original `LICENSE`, `NOTICE`, credits, and citation metadata.
 
 Frozen upstream base: `6a85105101a0504e38c330b0caae010c957b2321`.
 
+This fork uses the 09 Bo tile for the welcome screen and macOS and Windows app icons.
+The compact artwork omits the number and name below 64 px.
+
 Portable desktop work added in 2026, contributed by
 **Gumbii Digital** ([github.com/GumbiiDigital](https://github.com/GumbiiDigital)):
 

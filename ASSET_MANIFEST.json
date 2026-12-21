@@ -3,11 +3,11 @@
   "assets": {
     "applicationLogo": {
       "path": "src/renderer/assets/logo.png",
-      "sha256": "5bb10c2aeb4e87e2dee1aa080c174eb854d9e115cb71b915f95fff302672c82d"
+      "sha256": "1b18fdb6eee9bc6036efbfc783473e0b6083d9aed2323536fa36788176d160f5"
     },
     "windowsIcon": {
       "path": "build/icon.ico",
-      "sha256": "b7603b593b4c512ee36bded410ab9b70707839eb88e151a67ae406234dbca346",
+      "sha256": "339dc52e5a6d0f6bbe20a193791b00fed0c1f362f8e3489bfd52e5631466e37e",
       "sizes": [
         16,
         24,

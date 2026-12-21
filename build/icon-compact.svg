@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <title>Blockout · Bo · 09</title>
+  <defs><linearGradient id="surface" x1=".1" y1="0" x2=".85" y2="1"><stop stop-color="#41282c"/><stop offset=".56" stop-color="#1e151b"/><stop offset="1" stop-color="#161116"/></linearGradient></defs>
+  <rect x="2" y="2" width="252" height="252" rx="43" fill="url(#surface)"/>
+  <rect x="7.5" y="7.5" width="241" height="241" rx="37.5" fill="none" stroke="#ff766b" stroke-width="11"/>
+  <g transform="translate(28 74.5648855) scale(0.15267176)" fill="#ff766b" stroke="#ff766b" stroke-width="14" stroke-linejoin="round">
+    <path d="M0 700V0H347Q481 0 549 50Q616 100 616 182Q616 237 588 278Q561 318 512 340Q463 363 399 363L418 320Q487 320 539 342Q591 364 621 406Q650 448 650 509Q650 599 579 650Q507 700 367 700ZM173 571H354Q413 571 444 551Q474 532 474 490Q474 448 444 428Q413 408 354 408H160V284H325Q381 284 411 265Q440 245 440 206Q440 167 411 148Q381 129 325 129H173Z"/>
+    <path transform="translate(712 0)" d="M299 708Q212 708 145 672Q77 636 39 574Q0 511 0 430Q0 349 39 286Q78 223 145 188Q212 153 299 153Q386 153 454 188Q521 223 560 286Q598 348 598 430Q598 511 560 574Q521 636 454 672Q386 708 299 708ZM299 572Q336 572 365 555Q394 539 411 506Q428 474 428 430Q428 385 411 353Q394 322 365 305Q336 288 299 288Q262 288 233 305Q204 322 187 353Q170 385 170 430Q170 474 187 506Q204 539 233 555Q262 572 299 572Z"/>
+  </g>
+</svg>
