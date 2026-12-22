@@ -5,6 +5,10 @@
       "path": "src/renderer/assets/logo.png",
       "sha256": "1b18fdb6eee9bc6036efbfc783473e0b6083d9aed2323536fa36788176d160f5"
     },
+    "claraCompactIcon": {
+      "path": "src/renderer/assets/clara-compact.svg",
+      "sha256": "84fc8b3e8e5782aa3f3ee1005466b7471f008b45659134320d1aeaa377a5a85a"
+    },
     "windowsIcon": {
       "path": "build/icon.ico",
       "sha256": "339dc52e5a6d0f6bbe20a193791b00fed0c1f362f8e3489bfd52e5631466e37e",

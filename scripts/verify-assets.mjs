@@ -15,6 +15,10 @@ const logoHash = await sha256(resolve(root, manifest.assets.applicationLogo.path
 if (logoHash !== manifest.assets.applicationLogo.sha256) {
   throw new Error(`application logo checksum mismatch: ${logoHash}`)
 }
+const claraIconHash = await sha256(resolve(root, manifest.assets.claraCompactIcon.path))
+if (claraIconHash !== manifest.assets.claraCompactIcon.sha256) {
+  throw new Error(`Clara compact icon checksum mismatch: ${claraIconHash}`)
+}
 const windowsIconHash = await sha256(resolve(root, manifest.assets.windowsIcon.path))
 if (windowsIconHash !== manifest.assets.windowsIcon.sha256) {
   throw new Error(`Windows icon checksum mismatch: ${windowsIconHash}`)
@@ -32,4 +36,4 @@ for (const rejected of ['ffmpeg-static', '@derhuerst/ffprobe-static']) {
   }
 }
 
-console.log('Verified application logo, Windows icon, macOS build patch, and media dependency boundary')
+console.log('Verified application logo, Clara compact icon, Windows icon, macOS build patch, and media dependency boundary')

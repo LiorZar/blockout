@@ -8,6 +8,7 @@
 import { useEffect, useState } from 'react'
 import { useStore } from '../store'
 import { claraTooltip, type ClaraView } from '../../shared/clara-types'
+import claraIconUrl from '../assets/clara-compact.svg?no-inline'
 
 export function ClaraButton(): JSX.Element | null {
   const projectFolder = useStore((s) => s.projectFolder)
@@ -24,7 +25,7 @@ export function ClaraButton(): JSX.Element | null {
   const hasProject = !!projectFolder
   return (
     <button
-      className={`btn small${view.state === 'attaching' ? ' clara-pulse' : ''}`}
+      className={`btn small clara-button${view.state === 'attaching' ? ' clara-pulse' : ''}`}
       title={claraTooltip(view, hasProject)}
       disabled={!hasProject}
       onClick={() => {
@@ -32,6 +33,7 @@ export function ClaraButton(): JSX.Element | null {
       }}
     >
       {view.state === 'attached' ? 'Close Clara' : 'Clara'}
+      <img src={claraIconUrl} width={12} height={12} alt="" aria-hidden="true" />
     </button>
   )
 }

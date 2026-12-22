@@ -141,6 +141,9 @@ Changes in this fork (2026):
   `vendor/2dl-clara-client-0.1.0.tgz`); controller `src/main/clara.ts`, IPC in
   `src/main/index.ts`, `window.blockout.clara` in `src/preload/index.ts`,
   shared types `src/shared/clara-types.ts`.
+  Its label is accompanied by the compact mint Cl tile from 2DLogic's
+  Maestro repository (`build/clara/icon-compact.svg`), copied unchanged to
+  `src/renderer/assets/clara-compact.svg` and pinned in `ASSET_MANIFEST.json`.
 - While Clara is attaching or docked, the controller lowers the window's
   minimum width from 1100 to Clara's 480 DIP host minimum and restores it
   afterwards (`src/main/clara.ts`); otherwise Electron clamped the host and

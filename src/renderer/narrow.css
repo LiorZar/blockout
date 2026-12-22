@@ -7,6 +7,7 @@
    switch tightens, and no button wraps its label. */
 .app.narrow .titlebar { gap: 8px; padding-right: 10px; }
 .app.narrow:not(.platform-macos) .titlebar { padding-left: 10px; }
+.app.narrow .titlebar:has(.clara-button) { min-width: 0; }
 .app.narrow .titlebar .app-name { display: none; }
 .app.narrow .titlebar .doc-name {
   min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
@@ -15,6 +16,11 @@
 .app.narrow .titlebar > .mode-switch { flex-shrink: 0; }
 .app.narrow .titlebar button { white-space: nowrap; }
 .app.narrow .mode-switch button { padding: 6px 12px; }
+
+/* Fit Close Clara and all three panel toggles at the 480 px docked minimum. */
+@media (max-width: 540px) {
+  .app.narrow .titlebar:has(.clara-button) { gap: 2px; padding-inline: 6px; }
+}
 
 .titlebar .panel-toggle {
   width: 28px; padding: 4px 0; line-height: 1; flex-shrink: 0;

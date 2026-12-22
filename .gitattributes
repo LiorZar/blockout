@@ -1,2 +1,5 @@
 # Unified-diff fixtures preserve source indentation and blank context lines.
 *.patch text eol=lf -whitespace
+
+# Keep the vendored Clara tile byte-identical to the approved SVG.
+src/renderer/assets/clara-compact.svg text eol=lf

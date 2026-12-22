@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <title>Clara · Cl · 02</title>
+  <defs><linearGradient id="surface" x1=".1" y1="0" x2=".85" y2="1"><stop stop-color="#213e3d"/><stop offset=".56" stop-color="#101e22"/><stop offset="1" stop-color="#0e171a"/></linearGradient></defs>
+  <rect x="2" y="2" width="252" height="252" rx="43" fill="url(#surface)"/>
+  <rect x="7.5" y="7.5" width="241" height="241" rx="37.5" fill="none" stroke="#64e1bc" stroke-width="11"/>
+  <g transform="translate(43.88571429 66) scale(0.18285714)" fill="#64e1bc" stroke="#64e1bc" stroke-width="14" stroke-linejoin="round">
+    <path d="M381 712Q299 712 229 686Q159 659 108 611Q57 562 28 496Q0 429 0 350Q0 271 28 204Q57 138 108 89Q160 41 230 14Q299 -12 381 -12Q474 -12 549 20Q624 52 674 114L563 216Q528 176 484 155Q441 134 390 134Q343 134 304 149Q265 165 236 194Q208 222 192 262Q176 302 176 350Q176 398 192 438Q208 478 236 506Q265 535 304 551Q343 566 390 566Q441 566 484 545Q528 524 563 483L674 586Q624 647 549 680Q474 712 381 712Z"/>
+    <path transform="translate(752 0)" d="M0 700V-42H168V700Z"/>
+  </g>
+</svg>
