@@ -1930,6 +1930,12 @@ Measured on a busy scene (14 walking bots, 100 marks each, 34 s; RTX 3070 Ti, D3
 - **Inside** (`viewport/cutaway.ts`, HUD "Inside"): while the free view is aimed under a roof, the roof and near walls are cut from that view. The shot camera, the shadows and every export see the whole room; clicks and placing go through the cut.
 - **Labels** (`viewport/label-fit.ts`): a name label is at most 5.5% of the frame's height, also on stills.
 - **Welcome screen** (`main/recent.ts`): recent projects.
-- **Toolbar**: framings and the take loop open under "Framing" and "Takes"; one row instead of six.
+- **Toolbar**: framings and the take loop open under "Framing" and "Takes"; at most three rows until one is opened, instead of six.
 - A vehicle's speed-up or braking warning names the leg that jumps, not the slow one beside it.
 - Tests: `marks`, `line-crossing`, `view-fit`, `recent`, `evaluator-cache`, e2e `timeline-edit.spec.ts`, `view-tools.spec.ts`.
+
+## 2026-12-23 · Libraries
+
+- `electron-vite` 6.0.0-beta.1 → 6.0.0, `vite` 8.4.5, `@vitejs/plugin-react` 6.4.0, `electron-builder` 26.18.0, `@playwright/test` 1.66.1, `eslint` 9.39.5 and `typescript-eslint` 8.77.0, `@modelcontextprotocol/sdk` 1.32.3, `zustand` 5.1.1.
+- **Electron 43.1.0 → 45.8.2.** The preload uses no Node shims, the page no `clipboard` module and no pop-up windows, so nothing had to change.
+- Held back: `three` (0.186 removed `PCFSoftShadowMap`, the navigation calls private `OrbitControls` methods, the splat viewer has no newer release), React 19 (60 `JSX.Element` annotations, no gain), `@anthropic-ai/sdk` 1.x, `vitest` 4.1.12 (npm 10.9.4 fails to install it).
