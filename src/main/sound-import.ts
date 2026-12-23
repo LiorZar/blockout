@@ -1,4 +1,5 @@
 // Fork addition (2026): copies a sound file into the project's sounds/ folder; see MODIFICATIONS.md.
+import { randomUUID } from 'node:crypto'
 import { copyFile, mkdir, readdir, readFile, stat } from 'node:fs/promises'
 import { basename, extname, join, relative, resolve, sep } from 'node:path'
 import { sanitizeName } from '../engine/strings'
@@ -30,7 +31,7 @@ export async function importSoundFile(
     bytes ??= await readFile(sourcePath)
     if (bytes.equals(await readFile(existing))) return { relativePath: `sounds/${file}`, name }
   }
-  const unique = sanitizeName(`${Date.now().toString(36)}-${sourceName}`)
+  const unique = sanitizeName(`${randomUUID().slice(0, 8)}-${sourceName}`)
   await copyFile(sourcePath, join(soundsDir, unique))
   return { relativePath: `sounds/${unique}`, name }
 }

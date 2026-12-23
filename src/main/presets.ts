@@ -5,9 +5,10 @@
  */
 
 import { ipcMain } from 'electron'
-import { mkdir, readFile, writeFile, readdir, rm } from 'fs/promises'
+import { mkdir, readFile, readdir, rm } from 'fs/promises'
 import { join } from 'path'
 import { resolveConfigPath } from '../shared/config-paths'
+import { atomicWrite } from './atomic-write'
 
 interface PresetFile {
   id: string
@@ -36,8 +37,9 @@ function slugify(name: string): string {
   )
 }
 
-export function registerPresetsIpc(): void {
-  ipcMain.handle('presets:list', async (): Promise<PresetMeta[]> => {
+export function registerPresetsIpc(assertSender?: (e: Electron.IpcMainInvokeEvent) => void): void {
+  ipcMain.handle('presets:list', async (e): Promise<PresetMeta[]> => {
+    assertSender?.(e)
     let files: string[]
     try {
       files = await readdir(PRESETS_DIR)
@@ -67,8 +69,12 @@ export function registerPresetsIpc(): void {
 
   ipcMain.handle(
     'presets:save',
-    async (_e, name: string, json: string): Promise<{ ok: boolean; id?: string; error?: string }> => {
+    async (e, name: string, json: string): Promise<{ ok: boolean; id?: string; error?: string }> => {
+      assertSender?.(e)
       try {
+        if (typeof name !== 'string' || typeof json !== 'string') {
+          return { ok: false, error: 'Invalid preset name or payload' }
+        }
         const payload = JSON.parse(json) as { entities?: unknown[] }
         const id = `${slugify(name)}-${Date.now().toString(36)}`
         const entityCount = Array.isArray(payload.entities) ? payload.entities.length : 0
@@ -80,15 +86,18 @@ export function registerPresetsIpc(): void {
           payload
         }
         await mkdir(PRESETS_DIR, { recursive: true })
-        await writeFile(join(PRESETS_DIR, `${sanitizeId(id)}.json`), JSON.stringify(record, null, 2), 'utf-8')
+        // Fork: atomic temp+sync+rename so a crash mid-write never leaves a truncated preset.
+        await atomicWrite(join(PRESETS_DIR, `${sanitizeId(id)}.json`), JSON.stringify(record, null, 2))
         return { ok: true, id }
-      } catch (e) {
-        return { ok: false, error: e instanceof Error ? e.message : String(e) }
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) }
       }
     }
   )
 
-  ipcMain.handle('presets:load', async (_e, id: string): Promise<string | null> => {
+  ipcMain.handle('presets:load', async (e, id: string): Promise<string | null> => {
+    assertSender?.(e)
+    if (typeof id !== 'string') return null
     try {
       const raw = await readFile(join(PRESETS_DIR, `${sanitizeId(id)}.json`), 'utf-8')
       const parsed = JSON.parse(raw) as PresetFile
@@ -98,7 +107,9 @@ export function registerPresetsIpc(): void {
     }
   })
 
-  ipcMain.handle('presets:delete', async (_e, id: string): Promise<boolean> => {
+  ipcMain.handle('presets:delete', async (e, id: string): Promise<boolean> => {
+    assertSender?.(e)
+    if (typeof id !== 'string') return false
     try {
       await rm(join(PRESETS_DIR, `${sanitizeId(id)}.json`))
       return true

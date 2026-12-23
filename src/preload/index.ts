@@ -20,6 +20,10 @@ export interface BlockoutAPI {
   readonly platform: PlatformInfo
   newProjectDialog(): Promise<{ folder: string; name: string } | null>
   openProjectDialog(): Promise<string | null>
+  /** Fork: the projects opened last, newest first; opening one lets the page read it (null when it is gone). */
+  recentProjects(): Promise<{ folder: string; name: string; openedAt: number }[]>
+  openRecentProject(folder: string): Promise<string | null>
+  forgetRecentProject(folder: string): Promise<void>
   pickFile(filters: { name: string; extensions: string[] }[]): Promise<string | null>
   saveProject(folder: string, json: string): Promise<boolean>
   saveBackup(folder: string, json: string): Promise<boolean>
@@ -65,10 +69,17 @@ export interface BlockoutAPI {
   /** Fork: the local Mixamo library (null without one) and its files (confined to it). */
   mocapList(): Promise<MocapManifest | null>
   mocapRead(relativePath: string): Promise<ArrayBuffer>
+  /** Fork: unsaved-changes close guard bridge between main and renderer. */
+  onCloseCheck(cb: (requestId: string) => void): () => void
+  replyCloseCheck(requestId: string, result: { dirty: boolean }): void
+  onCloseSave(cb: (requestId: string) => void): () => void
+  replyCloseSave(requestId: string, result: { ok: boolean; error?: string }): void
   /** Agent control server (MCP): renderer receives actions, replies with results. */
   onControlInvoke(
     cb: (id: string, action: string, params: unknown) => void
   ): () => void
+  /** Fork: fired when an HTTP MCP / control caller disconnects mid-export. */
+  onControlCancel(cb: (id: string, action: string) => void): () => void
   controlResult(id: string, result: { ok: boolean; data?: unknown; error?: string }): void
   /** Clara, the separately installed assistant, docked from the titlebar. */
   clara: {
@@ -112,6 +123,9 @@ const api: BlockoutAPI = {
   platform,
   newProjectDialog: () => ipcRenderer.invoke('dialog:newProject'),
   openProjectDialog: () => ipcRenderer.invoke('dialog:openProject'),
+  recentProjects: () => ipcRenderer.invoke('project:recent'),
+  openRecentProject: (folder) => ipcRenderer.invoke('project:openRecent', folder),
+  forgetRecentProject: (folder) => ipcRenderer.invoke('project:forgetRecent', folder),
   pickFile: (filters) => ipcRenderer.invoke('dialog:pickFile', filters),
   saveProject: (folder, json) => ipcRenderer.invoke('project:save', folder, json),
   saveBackup: (folder, json) => ipcRenderer.invoke('project:saveBackup', folder, json),
@@ -141,11 +155,28 @@ const api: BlockoutAPI = {
   presetDelete: (id) => ipcRenderer.invoke('presets:delete', id),
   mocapList: () => ipcRenderer.invoke('mocap:list'),
   mocapRead: (rel) => ipcRenderer.invoke('mocap:read', rel),
+  onCloseCheck: (cb) => {
+    const listener = (_e: unknown, requestId: string): void => cb(requestId)
+    ipcRenderer.on('app:closeCheck', listener)
+    return () => ipcRenderer.removeListener('app:closeCheck', listener)
+  },
+  replyCloseCheck: (requestId, result) => ipcRenderer.send('app:closeCheckResult', requestId, result),
+  onCloseSave: (cb) => {
+    const listener = (_e: unknown, requestId: string): void => cb(requestId)
+    ipcRenderer.on('app:closeSave', listener)
+    return () => ipcRenderer.removeListener('app:closeSave', listener)
+  },
+  replyCloseSave: (requestId, result) => ipcRenderer.send('app:closeSaveResult', requestId, result),
   onControlInvoke: (cb) => {
     const listener = (_e: unknown, id: string, action: string, params: unknown) =>
       cb(id, action, params)
     ipcRenderer.on('control:invoke', listener)
     return () => ipcRenderer.removeListener('control:invoke', listener)
+  },
+  onControlCancel: (cb) => {
+    const listener = (_e: unknown, id: string, action: string): void => cb(id, action)
+    ipcRenderer.on('control:cancel', listener)
+    return () => ipcRenderer.removeListener('control:cancel', listener)
   },
   controlResult: (id, result) => ipcRenderer.send('control:result', id, result),
   clara: {

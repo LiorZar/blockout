@@ -11,7 +11,7 @@
 
 import Anthropic from '@anthropic-ai/sdk'
 import { spawn } from 'child_process'
-import { readFile, mkdir, rm } from 'fs/promises'
+import { readFile, mkdir, rm, stat } from 'fs/promises'
 import { join, extname } from 'path'
 import { ASSET_CATALOG } from '../engine/assets'
 import { resolveConfigPath } from '../shared/config-paths'
@@ -114,27 +114,48 @@ function buildSystemPrompt(): string {
   ].join('\n')
 }
 
-/** Extract a representative frame from a video via ffmpeg. */
-async function extractFrame(videoPath: string): Promise<string> {
-  const { app } = await import('electron')
-  const dir = join(app.getPath('temp'), 'blockout-frames')
+/** Run ffmpeg to extract one frame at `seekSeconds`, returning true only if a non-empty file was written. */
+async function tryExtractFrame(ffmpegPath: string, videoPath: string, out: string, seekSeconds: number): Promise<boolean> {
+  try {
+    await rm(out, { force: true })
+    await new Promise<void>((resolve, reject) => {
+      const child = spawn(ffmpegPath, ['-y', '-ss', String(seekSeconds), '-i', videoPath, '-frames:v', '1', '-q:v', '3', out], {
+        windowsHide: true
+      })
+      child.stderr?.resume()
+      child.once('close', (code) => {
+        if (code === 0) resolve()
+        else reject(new Error('ffmpeg exited non-zero'))
+      })
+      child.once('error', (error) => {
+        reject(new Error(`Could not analyze the reference video: ${friendlyFfmpegError(error)}`))
+      })
+    })
+    const info = await stat(out)
+    return info.size > 0
+  } catch (error) {
+    if (error instanceof Error && error.message.startsWith('Could not analyze the reference video:')) throw error
+    return false
+  }
+}
+
+/** Extract a representative frame from a video via ffmpeg (falls back to t=0 for clips shorter than 1 s). */
+export async function extractFrame(videoPath: string, opts?: { tempDir?: string; ffmpegPath?: string }): Promise<string> {
+  let dir = opts?.tempDir
+  if (!dir) {
+    const { app } = await import('electron')
+    dir = join(app.getPath('temp'), 'blockout-frames')
+  }
   await mkdir(dir, { recursive: true })
-  const out = join(dir, `frame-${Date.now()}.jpg`)
-  const ffmpegPath = await resolveFfmpeg()
-  await new Promise<void>((resolve, reject) => {
-    const child = spawn(ffmpegPath, ['-y', '-ss', '1', '-i', videoPath, '-frames:v', '1', '-q:v', '3', out], {
-      windowsHide: true
-    })
-    child.stderr?.resume()
-    child.once('close', (code) => {
-      if (code === 0) resolve()
-      else reject(new Error('FFmpeg could not extract a frame from the reference video. Check that the file is readable and uses a supported codec.'))
-    })
-    child.once('error', (error) => {
-      reject(new Error(`Could not analyze the reference video: ${friendlyFfmpegError(error)}`))
-    })
-  })
-  return out
+  const out = join(dir, `frame-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.jpg`)
+  const ffmpegPath = opts?.ffmpegPath ?? (await resolveFfmpeg())
+  if (await tryExtractFrame(ffmpegPath, videoPath, out, 1)) return out
+  // Fork: sub-1s reference clips produce no frame at -ss 1; retry from the start.
+  if (await tryExtractFrame(ffmpegPath, videoPath, out, 0)) return out
+  try {
+    await rm(out, { force: true })
+  } catch {}
+  throw new Error('FFmpeg could not extract a frame from the reference video. Check that the file is readable and uses a supported codec.')
 }
 
 /**
@@ -158,13 +179,22 @@ const AUTH_HELP =
   `(2) save your key to ${resolveConfigPath('anthropic-api-key')}, or ` +
   '(3) launch Blockout from a terminal with ANTHROPIC_API_KEY set.'
 
-export async function analyzeReference(filePath: string): Promise<AnalyzeResult> {
+export interface AnalyzeReferenceOptions {
+  /** Optional injected client for unit tests (avoids live API calls). */
+  client?: Pick<Anthropic, 'messages'>
+  /** Optional frame extractor override for unit tests. */
+  extractVideoFrame?: (videoPath: string) => Promise<string>
+}
+
+export const ANALYZE_MODEL = 'claude-opus-5-6'
+
+export async function analyzeReference(filePath: string, opts?: AnalyzeReferenceOptions): Promise<AnalyzeResult> {
   let imagePath = filePath
   let extractedFrame: string | null = null
   try {
     const ext = extname(filePath).toLowerCase()
     if (VIDEO_EXTS.has(ext)) {
-      extractedFrame = await extractFrame(filePath)
+      extractedFrame = await (opts?.extractVideoFrame ?? extractFrame)(filePath)
       imagePath = extractedFrame
     }
     const mediaType = MEDIA_TYPES[extname(imagePath).toLowerCase()]
@@ -176,13 +206,17 @@ export async function analyzeReference(filePath: string): Promise<AnalyzeResult>
     }
     const data = bytes.toString('base64')
 
-    const client = new Anthropic({ apiKey: await resolveApiKey() })
+    const client = opts?.client ?? new Anthropic({ apiKey: await resolveApiKey() })
+    // Fork: claude-opus-5-6 with adaptive thinking and explicit effort (no sampling params).
     const response = await client.messages.create({
-      model: 'claude-opus-4-8',
+      model: ANALYZE_MODEL,
       max_tokens: 16000,
       thinking: { type: 'adaptive' },
       system: buildSystemPrompt(),
-      output_config: { format: { type: 'json_schema', schema: LAYOUT_SCHEMA as unknown as Record<string, unknown> } },
+      output_config: {
+        effort: 'medium',
+        format: { type: 'json_schema', schema: LAYOUT_SCHEMA as unknown as Record<string, unknown> }
+      },
       messages: [
         {
           role: 'user',
@@ -203,11 +237,28 @@ export async function analyzeReference(filePath: string): Promise<AnalyzeResult>
     if (response.stop_reason === 'refusal') {
       return { ok: false, error: 'The model declined to analyze this image.' }
     }
+    if (response.stop_reason === 'max_tokens') {
+      return {
+        ok: false,
+        error: 'The model hit max_tokens before finishing the scene layout. Try again or use a simpler reference image.'
+      }
+    }
+    if ((response.stop_reason as string) === 'schema_enforcement_failed') {
+      return {
+        ok: false,
+        error: 'The model could not produce a valid scene layout matching the schema. Try a clearer reference image.'
+      }
+    }
     const text = response.content.find((b) => b.type === 'text')
     if (!text || text.type !== 'text') {
       return { ok: false, error: 'No layout returned — try a clearer reference image.' }
     }
-    const layout = JSON.parse(text.text) as AnalyzedLayout
+    let layout: AnalyzedLayout
+    try {
+      layout = JSON.parse(text.text) as AnalyzedLayout
+    } catch {
+      return { ok: false, error: 'The model returned invalid JSON for the scene layout. Try again.' }
+    }
     if (!Array.isArray(layout.entities) || layout.entities.length === 0) {
       return { ok: false, error: 'The model found nothing stageable in this reference.' }
     }

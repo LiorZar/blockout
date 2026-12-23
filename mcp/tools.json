@@ -1956,7 +1956,7 @@
       "properties": {
         "profileId": {
           "type": "string",
-          "description": "Export target id from list_export_profiles (default \"seedance-2\"; \"minimax-h3-max\" for MiniMax H3 Max 3D to Video, \"ltx-2.3-render-to-real\" for LTX 2.3 Render to Real, \"kling-v3-omni\" for Kling V3 Omni, \"seedance-2.5\" for Seedance 2.5)."
+          "description": "Export target id from list_export_profiles (defaults to the project's saved default, \"minimax-h3-max\" for new projects; also \"ltx-2.3-render-to-real\", \"kling-v3-omni\", \"seedance-2.5\", \"seedance-2\")."
         },
         "passes": {
           "type": "object",
@@ -1967,7 +1967,7 @@
             },
             "depth": {
               "type": "boolean",
-              "description": "A depth video (default on)."
+              "description": "A depth video (default on only for targets that use a depth video)."
             },
             "normal": {
               "type": "boolean",
@@ -1990,10 +1990,11 @@
           "type": "string",
           "enum": [
             "auto",
+            "480p",
             "720p",
             "1080p"
           ],
-          "description": "Output size: auto (the target's native size, default), or pin the short edge to 720p / 1080p."
+          "description": "Output size: auto (the target's native size, default), or pin the short edge to 480p / 720p / 1080p."
         }
       },
       "additionalProperties": false
@@ -2008,16 +2009,17 @@
       "properties": {
         "profileId": {
           "type": "string",
-          "description": "Export target id from list_export_profiles (default \"seedance-2\"; \"minimax-h3-max\" for MiniMax H3 Max 3D to Video, \"ltx-2.3-render-to-real\" for LTX 2.3 Render to Real, \"kling-v3-omni\" for Kling V3 Omni, \"seedance-2.5\" for Seedance 2.5)."
+          "description": "Export target id from list_export_profiles (defaults to the project's saved default, \"minimax-h3-max\" for new projects; also \"ltx-2.3-render-to-real\", \"kling-v3-omni\", \"seedance-2.5\", \"seedance-2\")."
         },
         "resolution": {
           "type": "string",
           "enum": [
             "auto",
+            "480p",
             "720p",
             "1080p"
           ],
-          "description": "Output size: auto (the target's native size, default), or pin the short edge to 720p / 1080p."
+          "description": "Output size: auto (the target's native size, default), or pin the short edge to 480p / 720p / 1080p."
         },
         "labels": {
           "type": "boolean",
@@ -2046,16 +2048,17 @@
       "properties": {
         "profileId": {
           "type": "string",
-          "description": "Export target id from list_export_profiles (default \"seedance-2\"; \"minimax-h3-max\" for MiniMax H3 Max 3D to Video, \"ltx-2.3-render-to-real\" for LTX 2.3 Render to Real, \"kling-v3-omni\" for Kling V3 Omni, \"seedance-2.5\" for Seedance 2.5)."
+          "description": "Export target id from list_export_profiles (defaults to the project's saved default, \"minimax-h3-max\" for new projects; also \"ltx-2.3-render-to-real\", \"kling-v3-omni\", \"seedance-2.5\", \"seedance-2\")."
         },
         "resolution": {
           "type": "string",
           "enum": [
             "auto",
+            "480p",
             "720p",
             "1080p"
           ],
-          "description": "Output size: auto (the target's native size, default), or pin the short edge to 720p / 1080p."
+          "description": "Output size: auto (the target's native size, default), or pin the short edge to 480p / 720p / 1080p."
         }
       },
       "additionalProperties": false

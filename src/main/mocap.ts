@@ -10,15 +10,18 @@ import { readFile } from 'fs/promises'
 import { join } from 'path'
 import { mocapLibraryDir, mocapLibraryPath, parseMocapManifest } from '../shared/mocap-library'
 
-export function registerMocapIpc(): void {
-  ipcMain.handle('mocap:list', async () => {
+export function registerMocapIpc(assertSender?: (e: Electron.IpcMainInvokeEvent) => void): void {
+  ipcMain.handle('mocap:list', async (e) => {
+    assertSender?.(e)
     try {
       return parseMocapManifest(JSON.parse(await readFile(join(mocapLibraryDir(), 'manifest.json'), 'utf-8')))
     } catch {
       return null
     }
   })
-  ipcMain.handle('mocap:read', async (_e, relativePath: string) => {
+  ipcMain.handle('mocap:read', async (e, relativePath: string) => {
+    assertSender?.(e)
+    if (typeof relativePath !== 'string') throw new Error('path escapes the mocap library')
     const full = mocapLibraryPath(mocapLibraryDir(), relativePath)
     if (!full) throw new Error('path escapes the mocap library')
     const data = await readFile(full)

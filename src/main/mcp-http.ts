@@ -17,7 +17,11 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
 import { CallToolRequestSchema, ListToolsRequestSchema, type CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 
-export type InvokeFn = (action: string, params: unknown) => Promise<{ ok: boolean; data?: unknown; error?: string }>
+export type InvokeFn = (
+  action: string,
+  params: unknown,
+  signal?: AbortSignal
+) => Promise<{ ok: boolean; data?: unknown; error?: string }>
 
 export interface McpToolDef {
   name: string
@@ -68,13 +72,13 @@ export function createMcpHttpServer(opts: { invoke: InvokeFn; version: string; t
   let current: McpHttpStatus = { state: 'stopped' }
   let httpServer: http.Server | null = null
 
-  function buildServer(): Server {
+  function buildServer(signal: AbortSignal): Server {
     const server = new Server({ name: 'blockout', version: opts.version }, { capabilities: { tools: {} } })
     server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: opts.tools as never }))
     server.setRequestHandler(CallToolRequestSchema, async (req): Promise<CallToolResult> => {
       const { name, arguments: args } = req.params
       if (!names.has(name)) return { content: [{ type: 'text', text: `Unknown tool: ${name}` }], isError: true }
-      return toToolResult(await opts.invoke(name, args ?? {}))
+      return toToolResult(await opts.invoke(name, args ?? {}, signal))
     })
     return server
   }
@@ -98,9 +102,12 @@ export function createMcpHttpServer(opts: { invoke: InvokeFn; version: string; t
     if (path !== '/mcp') return json(res, 404, { ok: false, error: 'not found' })
     if (req.method !== 'POST') return json(res, 405, { ok: false, error: 'method not allowed' }, { Allow: 'POST' })
 
-    const server = buildServer()
+    // Fork: abort the in-flight invoke when the HTTP client disconnects before a response ends.
+    const abortController = new AbortController()
+    const server = buildServer(abortController.signal)
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true })
     res.on('close', () => {
+      if (!res.writableEnded) abortController.abort()
       void transport.close()
       void server.close()
     })

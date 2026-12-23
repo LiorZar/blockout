@@ -5,10 +5,11 @@
  * talks through the typed IPC surface in src/preload.
  */
 
-import { app, BrowserWindow, dialog, ipcMain, Menu, shell } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, Menu, shell, type IpcMainEvent, type IpcMainInvokeEvent } from 'electron'
 import { spawn, type ChildProcess } from 'child_process'
+import { randomUUID } from 'crypto'
 import { mkdir, readFile, writeFile, copyFile, stat, rm } from 'fs/promises'
-import { join, dirname, basename, extname, resolve, sep } from 'path'
+import { join, dirname, basename, resolve } from 'path'
 import { registerPresetsIpc } from './presets'
 import { registerMocapIpc } from './mocap'
 import { startControlServer } from './control'
@@ -19,6 +20,25 @@ import { createClaraController } from './clara'
 import { friendlyFfmpegError, resolveFfmpeg, terminateProcessTree } from './ffmpeg'
 import { sanitizeName } from '../engine/strings'
 import { importSoundFile } from './sound-import'
+import { atomicWrite } from './atomic-write'
+import { forgetRecent, listRecent, rememberRecent } from './recent'
+import { resolveConfigPath } from '../shared/config-paths'
+import { buildFfmpegEncodeArgs } from './export-args'
+import { createCloseGuard, type CloseGuard } from './close-guard'
+import {
+  assertAllowedExtension,
+  REFERENCE_VIDEO_EXTENSIONS,
+  SCAN_EXTENSIONS,
+  uniqueImportDisplayName,
+  uniqueImportFilename
+} from './imports'
+import {
+  isAllowedExternalUrl,
+  isNavigationAllowed,
+  isPathInsideOrEqual,
+  isSamePath,
+  requireStringArg
+} from './security'
 import { ffmpegConcatEntry, normalizeProjectRelativePath } from '../shared/portable-paths'
 import { DISTRIBUTION } from '../shared/distribution'
 // Inlined at build time — app.getVersion() reports Electron's own version
@@ -29,6 +49,32 @@ const isDev = !!process.env.ELECTRON_RENDERER_URL
 
 let mainWindow: BrowserWindow | null = null
 let mcpServer: McpHttpServer | null = null
+let closeGuard: CloseGuard | null = null
+/** Fork: the project folders picked in a dialog (or from the recent list) this session: the only ones the page may read or write. */
+const openedFolders = new Set<string>()
+
+const EXTERNAL_LINK_ALLOWLIST = new Set(['wassermanproductions.com', 'wasserman.ai'])
+
+function assertMainSender(e: IpcMainInvokeEvent | IpcMainEvent): void {
+  if (!mainWindow || mainWindow.isDestroyed() || e.sender !== mainWindow.webContents) {
+    throw new Error('Forbidden IPC sender')
+  }
+}
+
+function assertOpenProject(folder: unknown): string {
+  const f = requireStringArg(folder, 'folder')
+  const opened = [...openedFolders].find((o) => isSamePath(f, o))
+  if (!opened) throw new Error('folder is not an opened project')
+  return opened
+}
+
+function assertInsideOpenProject(targetPath: unknown, name: string): string {
+  const p = requireStringArg(targetPath, name)
+  if (![...openedFolders].some((o) => isPathInsideOrEqual(p, o))) {
+    throw new Error(`${name} escapes the open project folder`)
+  }
+  return resolve(p)
+}
 
 /** The HTTP MCP server's state (stopped until the control server is up). */
 function getMcpStatus(): McpHttpStatus {
@@ -73,35 +119,108 @@ function createWindow(): void {
       preload: join(__dirname, '../preload/index.js'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false,
+      // Fork: preload only uses electron APIs (contextBridge, ipcRenderer, webUtils), so keep sandboxing on.
+      sandbox: true,
       webgl: true
     }
   })
 
+  const win = mainWindow
+  const devOrigin = isDev ? new URL(process.env.ELECTRON_RENDERER_URL!).origin : null
+
+  // Fork: deny unexpected navigations and popup windows.
+  win.webContents.on('will-navigate', (event, url) => {
+    if (!isNavigationAllowed(url, devOrigin)) event.preventDefault()
+  })
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (isAllowedExternalUrl(url, EXTERNAL_LINK_ALLOWLIST)) {
+      void shell.openExternal(url)
+    }
+    return { action: 'deny' }
+  })
+
+  // Fork: ask the renderer if there are unsaved changes before closing (skipped in smoke runs unless opted in).
+  closeGuard = createCloseGuard({
+    win,
+    env: process.env,
+    confirmClose: async () => {
+      const result = await dialog.showMessageBox(win, {
+        type: 'warning',
+        buttons: ['Save', "Don't Save", 'Cancel'],
+        defaultId: 0,
+        cancelId: 2,
+        title: 'Unsaved Changes',
+        message: 'Do you want to save your changes before closing?',
+        detail: 'Your unsaved changes will be lost if you close without saving.'
+      })
+      if (result.response !== 0 && result.response !== 1) quitting = false
+      return (result.response === 0 || result.response === 1 ? result.response : 2) as 0 | 1 | 2
+    },
+    showSaveError: async (message) => {
+      quitting = false
+      await dialog.showMessageBox(win, {
+        type: 'error',
+        buttons: ['OK'],
+        title: 'Save Failed',
+        message: 'Could not save the project.',
+        detail: message
+      })
+    }
+  })
+  win.on('close', (e) => closeGuard?.onClose(e))
+
   if (isDev) {
-    void mainWindow.loadURL(process.env.ELECTRON_RENDERER_URL!)
+    void win.loadURL(process.env.ELECTRON_RENDERER_URL!)
   } else {
-    void mainWindow.loadFile(join(__dirname, '../renderer/index.html'))
+    void win.loadFile(join(__dirname, '../renderer/index.html'))
   }
 
-  mainWindow.on('closed', () => {
-    mainWindow = null
+  win.on('closed', () => {
+    if (mainWindow === win) {
+      mainWindow = null
+      closeGuard = null
+    }
+    if (quitting) app.quit()
   })
 }
 
-app.whenReady().then(() => {
-  if (process.platform !== 'darwin') Menu.setApplicationMenu(null)
-  if (process.platform === 'win32') app.setAppUserModelId(DISTRIBUTION.appId)
-  createWindow()
-  registerPresetsIpc()
-  registerMocapIpc()
-  void startAgentServers()
-  app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow()
+// Fork: single-instance lock so a second launch never clobbers control.json or port 17480.
+// Skip when isolated config/smoke env vars are set so parallel e2e tests keep working, and for a dev run beside the installed app.
+const isolatedInstance = isDev || Boolean(process.env.BLOCKOUT_CONFIG_DIR?.trim() || process.env.BLOCKOUT_SMOKE_DIR?.trim())
+const hasInstanceLock = isolatedInstance || app.requestSingleInstanceLock()
+
+if (!hasInstanceLock) {
+  app.quit()
+} else {
+  if (!isolatedInstance) {
+    app.on('second-instance', () => {
+      if (!mainWindow || mainWindow.isDestroyed()) return
+      if (mainWindow.isMinimized()) mainWindow.restore()
+      mainWindow.focus()
+    })
+  }
+
+  app.whenReady().then(() => {
+    if (process.platform !== 'darwin') Menu.setApplicationMenu(null)
+    if (process.platform === 'win32') app.setAppUserModelId(DISTRIBUTION.appId)
+    createWindow()
+    registerPresetsIpc(assertMainSender)
+    registerMocapIpc(assertMainSender)
+    void startAgentServers()
+    app.on('activate', () => {
+      if (BrowserWindow.getAllWindows().length === 0) createWindow()
+    })
   })
+}
+
+// Fork: a quit asks about unsaved work too (the close question); it goes on once the window has gone, and Cancel calls it off.
+let quitting = false
+app.on('before-quit', () => {
+  quitting = true
 })
 
-app.on('before-quit', () => {
+// Fork: not on before-quit, which Cancel can still call off.
+app.on('will-quit', () => {
   void mcpServer?.stop()
   clara.dispose()
 })
@@ -112,15 +231,33 @@ app.on('window-all-closed', () => {
 
 /* --------------------------------- IPC ---------------------------------- */
 
-ipcMain.handle('clara:getState', () => clara.getState())
-ipcMain.handle('clara:toggle', (_e, folder: unknown) => clara.toggle(typeof folder === 'string' ? folder : null))
+ipcMain.on('app:closeCheckResult', (e, requestId: unknown, result: unknown) => {
+  if (!mainWindow || mainWindow.isDestroyed() || e.sender !== mainWindow.webContents) return
+  if (typeof requestId === 'string') closeGuard?.handleCheckReply(requestId, result)
+})
 
-ipcMain.handle('dialog:newProject', async () => {
+ipcMain.on('app:closeSaveResult', (e, requestId: unknown, result: unknown) => {
+  if (!mainWindow || mainWindow.isDestroyed() || e.sender !== mainWindow.webContents) return
+  if (typeof requestId === 'string') closeGuard?.handleSaveReply(requestId, result)
+})
+
+ipcMain.handle('clara:getState', (e) => {
+  assertMainSender(e)
+  return clara.getState()
+})
+ipcMain.handle('clara:toggle', (e, folder: unknown) => {
+  assertMainSender(e)
+  return clara.toggle(typeof folder === 'string' ? folder : null)
+})
+
+ipcMain.handle('dialog:newProject', async (e) => {
+  assertMainSender(e)
   // Smoke-test hook: bypass the native dialog so CI can drive the app.
   if (process.env.BLOCKOUT_SMOKE_DIR) {
     const folder = join(process.env.BLOCKOUT_SMOKE_DIR, 'Smoke.blockout')
     await mkdir(join(folder, 'assets'), { recursive: true })
     await mkdir(join(folder, 'exports'), { recursive: true })
+    openedFolders.add(resolve(folder))
     return { folder, name: 'Smoke' }
   }
   if (!mainWindow) return null
@@ -137,12 +274,16 @@ ipcMain.handle('dialog:newProject', async () => {
   await mkdir(folder, { recursive: true })
   await mkdir(join(folder, 'assets'), { recursive: true })
   await mkdir(join(folder, 'exports'), { recursive: true })
+  openedFolders.add(resolve(folder))
   return { folder, name }
 })
 
-ipcMain.handle('dialog:openProject', async () => {
+ipcMain.handle('dialog:openProject', async (e) => {
+  assertMainSender(e)
   if (process.env.BLOCKOUT_SMOKE_DIR) {
-    return join(process.env.BLOCKOUT_SMOKE_DIR, 'Smoke.blockout')
+    const folder = join(process.env.BLOCKOUT_SMOKE_DIR, 'Smoke.blockout')
+    openedFolders.add(resolve(folder))
+    return folder
   }
   if (!mainWindow) return null
   const result = await dialog.showOpenDialog(mainWindow, {
@@ -151,33 +292,68 @@ ipcMain.handle('dialog:openProject', async () => {
     message: 'Choose a .blockout project folder'
   })
   if (result.canceled || result.filePaths.length === 0) return null
+  openedFolders.add(resolve(result.filePaths[0]!))
   return result.filePaths[0]
 })
 
-ipcMain.handle('dialog:pickFile', async (_e, filters: { name: string; extensions: string[] }[]) => {
+/** Fork: the recent list; a scripted run without a config folder of its own never touches the user's. */
+const RECENT_FILE = process.env.BLOCKOUT_SMOKE_DIR?.trim() && !process.env.BLOCKOUT_CONFIG_DIR?.trim() ? null : resolveConfigPath('recent.json')
+const remember = (folder: string): void => {
+  if (RECENT_FILE) void rememberRecent(RECENT_FILE, folder).catch((err: Error) => console.warn(`[blockout] recent projects: ${err.message}`))
+}
+
+ipcMain.handle('project:recent', async (e) => {
+  assertMainSender(e)
+  return RECENT_FILE ? listRecent(RECENT_FILE) : []
+})
+
+ipcMain.handle('project:openRecent', async (e, folder: unknown) => {
+  assertMainSender(e)
+  const wanted = requireStringArg(folder, 'folder')
+  const known = RECENT_FILE ? (await listRecent(RECENT_FILE)).find((r) => isSamePath(r.folder, wanted)) : undefined
+  if (!known) return null
+  openedFolders.add(known.folder)
+  return known.folder
+})
+
+ipcMain.handle('project:forgetRecent', async (e, folder: unknown) => {
+  assertMainSender(e)
+  if (RECENT_FILE) await forgetRecent(RECENT_FILE, requireStringArg(folder, 'folder'))
+})
+
+ipcMain.handle('dialog:pickFile', async (e, filters: { name: string; extensions: string[] }[]) => {
+  assertMainSender(e)
   if (!mainWindow) return null
   const result = await dialog.showOpenDialog(mainWindow, { properties: ['openFile'], filters })
   if (result.canceled || result.filePaths.length === 0) return null
   return result.filePaths[0]
 })
 
-ipcMain.handle('project:save', async (_e, folder: string, json: string) => {
-  await mkdir(folder, { recursive: true })
-  // Atomic-ish write: temp file then rename would be ideal; write+fsync is
-  // acceptable here since autosave keeps a rolling backup too.
-  await writeFile(join(folder, 'project.json'), json, 'utf-8')
+ipcMain.handle('project:save', async (e, folder: string, json: string) => {
+  assertMainSender(e)
+  const base = assertOpenProject(folder)
+  if (typeof json !== 'string') throw new Error('Invalid project payload')
+  await mkdir(base, { recursive: true })
+  // Fork: atomic sibling temp file + fsync + rename so a crash mid-save never corrupts project.json.
+  await atomicWrite(join(base, 'project.json'), json)
+  remember(base)
   return true
 })
 
-ipcMain.handle('project:saveBackup', async (_e, folder: string, json: string) => {
-  await mkdir(join(folder, '.autosave'), { recursive: true })
-  await writeFile(join(folder, '.autosave', 'project.autosave.json'), json, 'utf-8')
+ipcMain.handle('project:saveBackup', async (e, folder: string, json: string) => {
+  assertMainSender(e)
+  const base = assertOpenProject(folder)
+  if (typeof json !== 'string') throw new Error('Invalid backup payload')
+  await mkdir(join(base, '.autosave'), { recursive: true })
+  await atomicWrite(join(base, '.autosave', 'project.autosave.json'), json)
   return true
 })
 
-ipcMain.handle('project:load', async (_e, folder: string) => {
-  const main = join(folder, 'project.json')
-  const backup = join(folder, '.autosave', 'project.autosave.json')
+ipcMain.handle('project:load', async (e, folder: string) => {
+  assertMainSender(e)
+  const base = assertOpenProject(folder)
+  const main = join(base, 'project.json')
+  const backup = join(base, '.autosave', 'project.autosave.json')
   const out: {
     json: string | null
     backupJson: string | null
@@ -196,70 +372,87 @@ ipcMain.handle('project:load', async (_e, folder: string) => {
   } catch {}
   // A meaningfully-newer autosave means the app died with unsaved work.
   out.backupNewer = backupTime > mainTime + 1500 && out.backupJson !== out.json
+  if (out.json || out.backupJson) remember(base)
   return out
 })
 
-ipcMain.handle('project:importAsset', async (_e, folder: string, sourcePath: string) => {
-  const assetsDir = join(folder, 'assets')
+ipcMain.handle('project:importAsset', async (e, folder: string, sourcePath: string) => {
+  assertMainSender(e)
+  const base = assertOpenProject(folder)
+  const src = requireStringArg(sourcePath, 'sourcePath')
+  const assetsDir = join(base, 'assets')
   await mkdir(assetsDir, { recursive: true })
-  const sourceName = sanitizeName(basename(sourcePath))
-  const name = sanitizeName(`${Date.now().toString(36)}-${sourceName}`)
+  const name = uniqueImportFilename(src)
   const dest = join(assetsDir, name)
-  await copyFile(sourcePath, dest)
-  return { relativePath: `assets/${name}`, name: sanitizeName(basename(sourcePath, extname(sourcePath))) }
+  await copyFile(src, dest)
+  return { relativePath: `assets/${name}`, name: uniqueImportDisplayName(src) }
 })
 
 // Copy an external Gaussian-splat / photogrammetry scan into the open
 // project's scans/ folder. The scan stays with the project so it can be
 // served over the relative-path bridge and travels with the .blockout folder.
-ipcMain.handle('scan:import', async (_e, folder: string, sourcePath: string) => {
-  const scansDir = join(folder, 'scans')
+ipcMain.handle('scan:import', async (e, folder: string, sourcePath: string) => {
+  assertMainSender(e)
+  const base = assertOpenProject(folder)
+  const src = requireStringArg(sourcePath, 'sourcePath')
+  // Fork: validate scan format and sanitize filename before copying into scans/.
+  assertAllowedExtension(src, SCAN_EXTENSIONS, 'scan')
+  const scansDir = join(base, 'scans')
   await mkdir(scansDir, { recursive: true })
-  const name = `${Date.now().toString(36)}-${basename(sourcePath)}`
+  const name = uniqueImportFilename(src)
   const dest = join(scansDir, name)
-  await copyFile(sourcePath, dest)
+  await copyFile(src, dest)
   // Posix-style so the stored doc stays portable across macOS/Windows.
-  return { relativePath: `scans/${name}`, name: basename(sourcePath, extname(sourcePath)) }
+  return { relativePath: `scans/${name}`, name: uniqueImportDisplayName(src) }
 })
 
 // Copy an external reference clip into the open project's refs/ folder. Used by
 // the set_reference control action (Motion Previs Studio handoff) so a solved
 // reference video lives alongside the project and can be served relative-path.
-ipcMain.handle('project:importReference', async (_e, folder: string, sourcePath: string) => {
-  const refsDir = join(folder, 'refs')
+ipcMain.handle('project:importReference', async (e, folder: string, sourcePath: string) => {
+  assertMainSender(e)
+  const base = assertOpenProject(folder)
+  const src = requireStringArg(sourcePath, 'sourcePath')
+  // Fork: validate video extension before copying into refs/.
+  assertAllowedExtension(src, REFERENCE_VIDEO_EXTENSIONS, 'reference video')
+  const refsDir = join(base, 'refs')
   await mkdir(refsDir, { recursive: true })
-  const sourceName = sanitizeName(basename(sourcePath))
-  const name = sanitizeName(`${Date.now().toString(36)}-${sourceName}`)
+  const name = uniqueImportFilename(src)
   const dest = join(refsDir, name)
-  await copyFile(sourcePath, dest)
-  return { relativePath: `refs/${name}`, name: sanitizeName(basename(sourcePath, extname(sourcePath))) }
+  await copyFile(src, dest)
+  return { relativePath: `refs/${name}`, name: uniqueImportDisplayName(src) }
 })
 
 // Fork (sound): copy a sound file into the project's sounds/ folder (reusing an identical copy).
-ipcMain.handle('project:importSound', (_e, folder: string, sourcePath: string) => importSoundFile(folder, sourcePath))
+ipcMain.handle('project:importSound', (e, folder: string, sourcePath: string) => {
+  assertMainSender(e)
+  const base = assertOpenProject(folder)
+  const src = requireStringArg(sourcePath, 'sourcePath')
+  return importSoundFile(base, src)
+})
 
-ipcMain.handle('file:readAbsolute', async (_e, folder: string, relativePath: string) => {
-  // Only serve files inside the project folder (resolve + separator check
+ipcMain.handle('file:readAbsolute', async (e, folder: string, relativePath: string) => {
+  assertMainSender(e)
+  // Only serve files inside the open project folder (resolve + separator check
   // so "/a/b" can't leak "/a/bad" and "../" can't escape).
-  const portablePath = normalizeProjectRelativePath(relativePath)
+  const base = assertOpenProject(folder)
+  const portablePath = normalizeProjectRelativePath(requireStringArg(relativePath, 'relativePath'))
   if (!portablePath) throw new Error('path must be relative to the project folder')
-  const base = resolve(folder)
   const full = resolve(base, ...portablePath.split('/'))
-  if (full !== base && !full.startsWith(base + sep)) throw new Error('path escapes project folder')
+  if (!isPathInsideOrEqual(full, base)) throw new Error('path escapes project folder')
   const data = await readFile(full)
   return data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength)
 })
 
-ipcMain.handle('shell:showFolder', async (_e, path: string) => {
-  shell.showItemInFolder(path)
+ipcMain.handle('shell:showFolder', async (e, path: string) => {
+  assertMainSender(e)
+  const safePath = assertInsideOpenProject(path, 'path')
+  shell.showItemInFolder(safePath)
 })
 
-const EXTERNAL_LINK_ALLOWLIST = new Set(['wassermanproductions.com', 'wasserman.ai'])
-
-ipcMain.handle('shell:openExternal', async (_e, url: string) => {
-  const parsed = new URL(url)
-  const host = parsed.hostname.replace(/^www\./, '')
-  if (parsed.protocol !== 'https:' || !EXTERNAL_LINK_ALLOWLIST.has(host)) return false
+ipcMain.handle('shell:openExternal', async (e, url: string) => {
+  assertMainSender(e)
+  if (typeof url !== 'string' || !isAllowedExternalUrl(url, EXTERNAL_LINK_ALLOWLIST)) return false
   await shell.openExternal(url)
   return true
 })
@@ -283,33 +476,26 @@ const jobs = new Map<string, ExportJob>()
 ipcMain.handle(
   'export:begin',
   async (
-    _e,
+    e,
     jobId: string,
     outPath: string,
     opts: { fps: number; width: number; height: number; framesExpected: number; maxKbps?: number }
   ) => {
+    assertMainSender(e)
+    const id = requireStringArg(jobId, 'jobId')
+    const safeOut = assertInsideOpenProject(outPath, 'outPath')
     const ffmpegPath = await resolveFfmpeg()
-    await mkdir(dirname(outPath), { recursive: true })
+    await mkdir(dirname(safeOut), { recursive: true })
     // Raw RGBA in: byte-deterministic (no per-frame PNG encode) and fast.
-    // WebGL readPixels is bottom-up, hence vflip.
-    const args = [
-      '-y',
-      '-f', 'rawvideo',
-      '-pix_fmt', 'rgba',
-      '-s', `${opts.width}x${opts.height}`,
-      '-framerate', String(opts.fps),
-      '-i', '-',
-      '-vf', 'vflip',
-      '-c:v', 'libx264',
-      '-preset', 'medium',
-      '-crf', '18',
-      // Fork: capped CRF keeps a clip under the profile's file-size cap (profile-limits.ts).
-      ...(opts.maxKbps ? ['-maxrate', `${opts.maxKbps}k`, '-bufsize', `${2 * opts.maxKbps}k`] : []),
-      '-pix_fmt', 'yuv420p',
-      '-movflags', '+faststart',
-      outPath
-    ]
-    const child = spawn(ffmpegPath, args, { stdio: ['pipe', 'ignore', 'pipe'], windowsHide: true })
+    // Fork: BT.709 matrix and VUI tags on every libx264 output (export-args.ts).
+    const args = buildFfmpegEncodeArgs(safeOut, opts)
+    let child: ChildProcess
+    try {
+      child = spawn(ffmpegPath, args, { stdio: ['pipe', 'ignore', 'pipe'], windowsHide: true })
+    } catch (err) {
+      throw new Error(friendlyFfmpegError(err))
+    }
+    let finished = false
     const closed = new Promise<void>((resolve) => child.once('close', () => resolve()))
     let stderrTail = ''
     child.stderr?.on('data', (d: Buffer) => {
@@ -318,13 +504,23 @@ ipcMain.handle(
     const job: ExportJob = {
       ffmpeg: child,
       closed,
-      outPath,
+      outPath: safeOut,
       framesExpected: opts.framesExpected,
       framesReceived: 0,
       dead: false,
       deadReason: ''
     }
-    jobs.set(jobId, job)
+    jobs.set(id, job)
+    const finish = (code: number, message?: string): void => {
+      if (finished) return
+      finished = true
+      job.dead = true
+      job.deadReason = job.deadReason || message || `ffmpeg exited ${code}`
+      if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
+        mainWindow.webContents.send('export:closed', id, code, stderrTail || job.deadReason)
+      }
+      jobs.delete(id)
+    }
     // If ffmpeg exits or its pipe breaks mid-stream (disk full, encoder
     // error, missing binary), later writes would raise unhandled EPIPE and
     // take down the main process — absorb it and mark the job dead instead.
@@ -332,23 +528,22 @@ ipcMain.handle(
       job.dead = true
       job.deadReason = `encoder pipe error: ${String(err)}`
     })
-    child.on('close', (code) => {
-      job.dead = true
-      job.deadReason = job.deadReason || `ffmpeg exited ${code}`
-      mainWindow?.webContents.send('export:closed', jobId, code ?? -1, stderrTail || job.deadReason)
-      jobs.delete(jobId)
-    })
+    child.on('close', (code) => finish(code ?? -1))
     child.on('error', (err) => {
+      const reason = friendlyFfmpegError(err)
       job.dead = true
-      job.deadReason = friendlyFfmpegError(err)
+      job.deadReason = reason
+      finish(-1, reason)
     })
     return true
   }
 )
 
-ipcMain.handle('export:frame', async (_e, jobId: string, frame: ArrayBuffer) => {
-  const job = jobs.get(jobId)
-  if (!job) throw new Error(`no export job ${jobId}`)
+ipcMain.handle('export:frame', async (e, jobId: string, frame: ArrayBuffer) => {
+  assertMainSender(e)
+  const id = requireStringArg(jobId, 'jobId')
+  const job = jobs.get(id)
+  if (!job) throw new Error(`no export job ${id}`)
   if (job.dead) throw new Error(job.deadReason || 'encoder terminated')
   job.framesReceived++
   const buf = Buffer.from(frame)
@@ -371,15 +566,17 @@ ipcMain.handle('export:frame', async (_e, jobId: string, frame: ArrayBuffer) => 
   return true
 })
 
-ipcMain.handle('export:end', async (_e, jobId: string) => {
-  const job = jobs.get(jobId)
+ipcMain.handle('export:end', async (e, jobId: string) => {
+  assertMainSender(e)
+  const job = jobs.get(requireStringArg(jobId, 'jobId'))
   if (!job) return false
   job.ffmpeg.stdin?.end()
   return true
 })
 
-ipcMain.handle('export:cancel', async (_e, jobId: string) => {
-  const job = jobs.get(jobId)
+ipcMain.handle('export:cancel', async (e, jobId: string) => {
+  assertMainSender(e)
+  const job = jobs.get(requireStringArg(jobId, 'jobId'))
   if (!job) return false
   job.dead = true
   job.deadReason = 'cancelled'
@@ -389,25 +586,38 @@ ipcMain.handle('export:cancel', async (_e, jobId: string) => {
   return true
 })
 
-ipcMain.handle('export:writeFile', async (_e, path: string, data: ArrayBuffer | string) => {
-  await mkdir(dirname(path), { recursive: true })
-  if (typeof data === 'string') await writeFile(path, data, 'utf-8')
-  else await writeFile(path, Buffer.from(data))
+ipcMain.handle('export:writeFile', async (e, path: string, data: ArrayBuffer | string) => {
+  assertMainSender(e)
+  const safePath = assertInsideOpenProject(path, 'path')
+  await mkdir(dirname(safePath), { recursive: true })
+  if (typeof data === 'string') await writeFile(safePath, data, 'utf-8')
+  else await writeFile(safePath, Buffer.from(data))
   return true
 })
 
 ipcMain.handle(
   'export:concat',
-  async (_e, outPath: string, inputPaths: string[]) => {
+  async (e, outPath: string, inputPaths: string[]) => {
+    assertMainSender(e)
+    const safeOut = assertInsideOpenProject(outPath, 'outPath')
+    if (!Array.isArray(inputPaths)) throw new Error('inputPaths must be an array')
+    const safeInputs = inputPaths.map((p, i) => assertInsideOpenProject(p, `inputPaths[${i}]`))
     const ffmpegPath = await resolveFfmpeg()
-    await mkdir(dirname(outPath), { recursive: true })
-    const listPath = join(dirname(outPath), `.concat-${Date.now()}.txt`)
-    const listBody = inputPaths.map(ffmpegConcatEntry).join('\n')
+    await mkdir(dirname(safeOut), { recursive: true })
+    const listPath = join(dirname(safeOut), `.concat-${randomUUID().slice(0, 8)}.txt`)
+    const listBody = safeInputs.map(ffmpegConcatEntry).join('\n')
     await writeFile(listPath, listBody, 'utf-8')
+    // Stream copy (-c copy) preserves BT.709 VUI tags from the encoded shot MP4s.
     const result = await new Promise<{ ok: boolean; error?: string }>((resolve) => {
-      const child = spawn(ffmpegPath, [
-        '-y', '-f', 'concat', '-safe', '0', '-i', listPath, '-c', 'copy', outPath
-      ], { windowsHide: true })
+      let child: ChildProcess
+      try {
+        child = spawn(ffmpegPath, [
+          '-y', '-f', 'concat', '-safe', '0', '-i', listPath, '-c', 'copy', safeOut
+        ], { windowsHide: true })
+      } catch (err) {
+        resolve({ ok: false, error: friendlyFfmpegError(err) })
+        return
+      }
       let err = ''
       child.stderr?.on('data', (d: Buffer) => (err = (err + d.toString()).slice(-4000)))
       child.on('close', (code) => resolve(code === 0 ? { ok: true } : { ok: false, error: err }))
@@ -422,16 +632,21 @@ ipcMain.handle(
 
 /* ---------------------------- AI reference ------------------------------ */
 
-ipcMain.handle('ai:analyzeReference', async (_e, filePath: string) => {
+ipcMain.handle('ai:analyzeReference', async (e, filePath: string) => {
+  assertMainSender(e)
+  const src = requireStringArg(filePath, 'filePath')
   const { analyzeReference } = await import('./analyze')
-  return analyzeReference(filePath)
+  return analyzeReference(src)
 })
 
 /* Smoke-test hook: allows Playwright to drive export without dialogs. */
-ipcMain.handle('app:versions', () => ({
-  app: APP_VERSION,
-  electron: process.versions.electron,
-  node: process.versions.node,
-  platform: process.platform,
-  productName: app.getName()
-}))
+ipcMain.handle('app:versions', (e) => {
+  assertMainSender(e)
+  return {
+    app: APP_VERSION,
+    electron: process.versions.electron,
+    node: process.versions.node,
+    platform: process.platform,
+    productName: app.getName()
+  }
+})
