@@ -377,7 +377,16 @@ input[type='color'] {
 
 .timeline-body { flex: 1; overflow-y: auto; position: relative; }
 
-.timeline-track { display: flex; height: 34px; border-bottom: 1px solid var(--border); }
+/* Fork: the ruler row, every lane and the playhead start after the 140px label
+   and end 24px early (room for the last tick label and a mark at the end). */
+.timeline-content { position: relative; min-height: 100%; }
+.timeline-ruler-row {
+  position: sticky; top: 0; z-index: 4; padding: 0 24px 0 140px;
+  background: var(--bg-panel); border-bottom: 1px solid var(--border);
+}
+.playhead-lanes { position: absolute; top: 0; bottom: 0; left: 140px; right: 24px; pointer-events: none; }
+
+.timeline-track { display: flex; height: 34px; padding-right: 24px; border-bottom: 1px solid var(--border); }
 
 .timeline-track-label {
   width: 140px; flex-shrink: 0; display: flex; align-items: center; gap: 6px;
@@ -420,14 +429,13 @@ input[type='color'] {
   background: var(--accent); z-index: 3; pointer-events: none;
 }
 
-.playhead::before {
+.timeline-ruler .playhead::before {
   content: ''; position: absolute; top: 0; left: -5px;
   border: 5px solid transparent; border-top-color: var(--accent);
 }
 
 .timeline-ruler {
-  position: relative; height: 20px; border-bottom: 1px solid var(--border);
-  margin-left: 140px; cursor: pointer;
+  position: relative; height: 20px; cursor: pointer;
 }
 
 .ruler-tick {
@@ -503,6 +511,7 @@ input[type='color'] {
 .timeline-warnings {
   margin-left: auto; display: flex; flex-wrap: wrap; gap: 6px;
   justify-content: flex-end; align-items: center; max-width: 60%;
+  max-height: 72px; overflow-y: auto; /* Fork: many chips scroll here, not the transport out of the toolbar. */
 }
 .timeline-warnings .warning-chip { margin: 0; }
 

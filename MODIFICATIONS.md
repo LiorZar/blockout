@@ -1884,3 +1884,9 @@ Spec `docs/plans/2026-12-19-timeline-sound-design.md`, plan `docs/plans/2026-12-
 - **MCP**: `add_sound`, `list_sounds`, `move_sound`, `remove_sound` (`mcp/tools.json`, `mcp/README.md`).
 - **Drama voices**: `lines[].audio` in `stage_drama`, `update_drama` and the Drama Director's Import JSON; an absolute path is copied into `sounds/` first (`sound/drama-audio.ts`). An `update_drama` that changes only `audio` writes the paths and does not solve (the takes are untouched, `result.audioOnly`). `scripts/drama-from-ebook.mjs --audio <dir>` writes `audio` for each `<lineId>.mp3` it finds.
 - Tests: `sound`, `sound-import`, `sound-player`, `sound-store`, `drama-audio`, `drama-ebook`, `mcp-catalog`, e2e `sound.spec.ts`.
+
+## 2026-12-23 · The playhead stands at its time on the ruler
+
+- **Timeline** (`panels/Timeline.tsx`, `styles.css`): the playhead was placed across the whole timeline body, the 140 px label column included, so at 0 s it stood on the lane labels. The ruler, the lanes and the playhead now share one scrolled box (`.timeline-content`) with the same left and right edges: a time is the same x in all three, the ruler sticks to the top while the lanes scroll, and the line runs down every lane. A 24 px right margin keeps the last tick label and a mark at the shot's end inside, without a horizontal scrollbar.
+- **Toolbar**: the 180° line crossings are one chip with their count (its tooltip lists the camera marks, a click goes to the next crossing) instead of a chip each, which filled the toolbar on a shot with many cuts. Warning chips scroll in their own box (72 px) and no longer push ▶, the time and the duration out of view.
+- Test: e2e `timeline-playhead.spec.ts`.

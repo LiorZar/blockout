@@ -78,6 +78,7 @@ export function Timeline(): JSX.Element {
     () => (scene && shot ? new ShotEvaluator(scene, shot) : null),
     [scene, shot]
   )
+  const crossings = useMemo(() => evaluator?.lineCrossings() ?? [], [evaluator])
 
   if (!scene || !shot) {
     return <div className="timeline" />
@@ -281,6 +282,16 @@ export function Timeline(): JSX.Element {
     for (const file of files) void addSoundFile(shot.id, window.blockout.pathForFile(file), Math.round(at * 100) / 100)
   }
 
+  // Fork: one chip for every 180° crossing; a click goes to the next one after the playhead.
+  const camMarks = [...shot.camera.marks].sort((a, b) => a.time - b.time)
+  const onNextCrossing = (): void => {
+    const next = crossings.find((c) => camMarks[c.toMark - 1]!.time > time + 1e-3) ?? crossings[0]!
+    const mark = camMarks[next.toMark - 1]!
+    setPlaying(false)
+    setTime(clamp(mark.time, 0, duration))
+    setSelection({ kind: 'mark', entityId: 'camera', markId: mark.id })
+  }
+
   const playheadLeft = `${(clamp(time, 0, duration) / duration) * 100}%`
 
   return (
@@ -343,15 +354,16 @@ export function Timeline(): JSX.Element {
           Select all
         </button>
         <div className="timeline-warnings">
-          {evaluator?.lineCrossings().map((c) => (
+          {crossings.length > 0 && (
             <span
-              key={`line-${c.fromMark}-${c.toMark}`}
               className="warning-chip"
-              title="The camera crosses the 180° line (the axis between your two lead characters) between these marks — screen direction will flip. Intentional crossings are fine; otherwise keep coverage on one side."
+              style={{ cursor: 'pointer' }}
+              onClick={onNextCrossing}
+              title={`The camera crosses the 180° line (the axis between your two lead characters) between these marks — screen direction will flip. Intentional crossings are fine; otherwise keep coverage on one side.\n\nCamera marks: ${crossings.map((c) => `${c.fromMark} → ${c.toMark}`).join(', ')}\nClick: go to the next one`}
             >
-              🎬 180° line crossed: cam mark {c.fromMark} → {c.toMark}
+              🎬 180° line crossed{crossings.length > 1 ? ` ×${crossings.length}` : `: cam mark ${crossings[0]!.fromMark} → ${crossings[0]!.toMark}`}
             </span>
-          ))}
+          )}
           {evaluator?.warnings().map((w) => (
             <span
               key={`${w.entityId}-${w.legIndex}-${w.message ?? ''}`}
@@ -381,23 +393,27 @@ export function Timeline(): JSX.Element {
         </div>
       </div>
 
-      <div
-        className="timeline-ruler"
-        onPointerDown={onRulerPointerDown}
-        onPointerMove={onRulerPointerMove}
-      >
-        {ticks.map((t) => (
-          <div
-            key={t}
-            className="ruler-tick"
-            style={{ left: `${(t / duration) * 100}%` }}
-          >
-            {t}s
-          </div>
-        ))}
-      </div>
-
+      {/* Fork: the ruler, the lanes and the playhead share one scrolled box, so a time is the same x in all three. */}
       <div className="timeline-body" ref={bodyRef}>
+        <div className="timeline-content">
+        <div className="timeline-ruler-row">
+          <div
+            className="timeline-ruler"
+            onPointerDown={onRulerPointerDown}
+            onPointerMove={onRulerPointerMove}
+          >
+            {ticks.map((t) => (
+              <div
+                key={t}
+                className="ruler-tick"
+                style={{ left: `${(t / duration) * 100}%` }}
+              >
+                {t}s
+              </div>
+            ))}
+            <div className="playhead" style={{ left: playheadLeft }} />
+          </div>
+        </div>
         {lanes.map((lane) => (
           <div className="timeline-track" key={lane.key}>
             {lane.label}
@@ -422,7 +438,10 @@ export function Timeline(): JSX.Element {
             Select the camera or an actor and press M, then click the floor to drop marks.
           </div>
         )}
-        <div className="playhead" style={{ left: playheadLeft }} />
+        <div className="playhead-lanes">
+          <div className="playhead" style={{ left: playheadLeft }} />
+        </div>
+        </div>
       </div>
     </div>
   )
