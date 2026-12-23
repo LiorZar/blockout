@@ -22,6 +22,7 @@ import {
 } from '@engine/schema'
 import { assetSpec } from '@engine/assets'
 import { newId } from '@engine/ids'
+import { shareUnchanged } from '@engine/share' // fork (speed)
 import { generateSequence, choreographMotion, carChaseRoad } from '@engine/sequences'
 import { OPEN_ROAD, onRoad, roadLength, type RoadPlace } from '@engine/road-kit' // fork (street-kit)
 import { buildRoutine, mirrorJoints } from '@engine/choreography'
@@ -121,8 +122,9 @@ interface BlockoutState {
   /** Fork (sound): playback sound muted (editor only, not in the doc). */
   muted: boolean
   dirty: boolean
-  undoStack: string[]
-  redoStack: string[]
+  /** Fork (speed): the earlier documents themselves; a document is never changed once it is in the store, and versions share what they have in common. */
+  undoStack: ProjectDoc[]
+  redoStack: ProjectDoc[]
   toasts: Toast[]
   exportProgress: ExportProgress
 
@@ -816,6 +818,7 @@ export const useStore = create<BlockoutState>((set, get) => ({
   exportProgress: { running: false, label: '', frame: 0, totalFrames: 0, cancelRequested: false },
 
   newProject(folder, name) {
+    lastMutateLabel = '' // no edit joins the project before's last one
     const doc = createProject(name)
     const scene = doc.scenes[0]!
     set({
@@ -840,6 +843,7 @@ export const useStore = create<BlockoutState>((set, get) => ({
       return false
     }
     const scene = doc.scenes[0] ?? null
+    lastMutateLabel = ''
     set({
       doc,
       projectFolder: folder,
@@ -992,8 +996,14 @@ export const useStore = create<BlockoutState>((set, get) => ({
       get().toast('Editing is locked while an export is running.', 'info')
       return
     }
-    const next = structuredClone(doc)
-    fn(next)
+    const copy = structuredClone(doc)
+    fn(copy)
+    // Fork (speed): what the edit left alone keeps its identity; an edit that changed nothing is no undo step.
+    const next = shareUnchanged(doc, copy)
+    if (next === doc) {
+      if (label !== lastMutateLabel) lastMutateLabel = '' // it still ends another edit's coalescing run
+      return
+    }
     const now = Date.now()
     const coalesce = options?.coalesce !== false && label === lastMutateLabel && now - lastMutateAt < COALESCE_MS
     lastMutateLabel = options?.coalesce === false ? '' : label
@@ -1002,11 +1012,10 @@ export const useStore = create<BlockoutState>((set, get) => ({
       // Keep the snapshot taken at the start of the swipe; just move the doc.
       set({ doc: next, dirty: true })
     } else {
-      const snapshot = serializeProject(doc)
       set({
         doc: next,
         dirty: true,
-        undoStack: [...undoStack.slice(-MAX_UNDO + 1), snapshot],
+        undoStack: [...undoStack.slice(-MAX_UNDO + 1), doc],
         redoStack: []
       })
     }
@@ -1016,13 +1025,11 @@ export const useStore = create<BlockoutState>((set, get) => ({
     const { doc, undoStack, redoStack, sceneId, shotId, exportProgress } = get()
     if (!doc || undoStack.length === 0 || exportProgress.running) return
     lastMutateLabel = '' // an undo ends any coalescing run
-    const prev = undoStack[undoStack.length - 1]!
-    const { doc: restored } = parseProject(prev)
-    if (!restored) return
+    const restored = undoStack[undoStack.length - 1]!
     set({
       doc: restored,
       undoStack: undoStack.slice(0, -1),
-      redoStack: [...redoStack, serializeProject(doc)],
+      redoStack: [...redoStack, doc],
       dirty: true,
       selection: null,
       // The restored doc may not contain the current scene/shot (e.g. undo
@@ -1035,13 +1042,11 @@ export const useStore = create<BlockoutState>((set, get) => ({
     const { doc, undoStack, redoStack, sceneId, shotId, exportProgress } = get()
     if (!doc || redoStack.length === 0 || exportProgress.running) return
     lastMutateLabel = ''
-    const next = redoStack[redoStack.length - 1]!
-    const { doc: restored } = parseProject(next)
-    if (!restored) return
+    const restored = redoStack[redoStack.length - 1]!
     set({
       doc: restored,
       redoStack: redoStack.slice(0, -1),
-      undoStack: [...undoStack, serializeProject(doc)],
+      undoStack: [...undoStack, doc],
       dirty: true,
       selection: null,
       ...reconcileSelection(restored, sceneId, shotId)

@@ -1890,3 +1890,15 @@ Spec `docs/plans/2026-12-19-timeline-sound-design.md`, plan `docs/plans/2026-12-
 - **Timeline** (`panels/Timeline.tsx`, `styles.css`): the playhead was placed across the whole timeline body, the 140 px label column included, so at 0 s it stood on the lane labels. The ruler, the lanes and the playhead now share one scrolled box (`.timeline-content`) with the same left and right edges: a time is the same x in all three, the ruler sticks to the top while the lanes scroll, and the line runs down every lane. A 24 px right margin keeps the last tick label and a mark at the shot's end inside, without a horizontal scrollbar.
 - **Toolbar**: the 180° line crossings are one chip with their count (its tooltip lists the camera marks, a click goes to the next crossing) instead of a chip each, which filled the toolbar on a shot with many cuts. Warning chips scroll in their own box (72 px) and no longer push ▶, the time and the duration out of view.
 - Test: e2e `timeline-playhead.spec.ts`.
+
+## 2026-12-23 · Edits, playback and a paused view cost what changed
+
+Measured on a busy scene (14 walking bots, 100 marks each, 34 s; RTX 3070 Ti, D3D11): moving a mark 1.1 s → ~0.2 s, renaming the scene 1.3 s → ~10 ms, playback ~200 → ~60 ms a frame (~35 ms the second time through), a paused view 135% → 16% of a core.
+
+- **Documents share what an edit left alone** (`src/engine/share.ts` `shareUnchanged`, PURE; `store.mutate`): the edited copy's parts that equal the old document's are the old document's own objects, so a bot is no longer rebuilt because its `params` were cloned. An edit that changed nothing is no undo step. The undo and redo stacks hold the documents themselves instead of JSON.
+- **One evaluator per document state** (`src/renderer/evaluator-cache.ts` `evaluatorFor`, `ShotEvaluator` `committed`): the viewport and the timeline share it, and it stays through edits it doesn't read. A bot whose states come from its own track alone keeps its plant-lock samples into the next evaluator (`plantMemo`), a leg keeps its sampled path (`legPath`), a posed mark its body's lowest point (`keyframeLow`). Solvers' working copies never use these.
+- **Overlay** (`viewport/mark-field.ts`, `viewport/lane-paths.ts`): all marks are two draw calls and a lane's path one (they were ~4,400 and ~1,400), rebuilt only when the blocking changes. `overlay-cache.ts` keeps the time labels.
+- **The viewport draws when something changed** (`SceneManager.loop`, `requestDraw`): the store, the pointer or a key, the size, a camera still gliding, playback or a recording; else once a second. The shot preview reuses the frame's shadow map.
+- **Timeline** (`panels/playhead.tsx`, `Timeline.tsx`): only the playhead and the time follow `time`, on a layer of their own; lanes are memoised and skipped when scrolled away; the warnings are worked out 0.2 s after the last edit. The HUD, the Inspector's sections and the shot panel no longer re-render every frame.
+- **Clip files are parsed in a worker** (`mocap/clip-worker.ts`), so the first quarter of a minute no longer stutters.
+- Tests: `share`, `evaluator-cache`, `mark-field`, `overlay-cache`.

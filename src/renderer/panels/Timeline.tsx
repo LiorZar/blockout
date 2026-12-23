@@ -1,4 +1,4 @@
-// Modified for cross-platform Windows support and the fork's fight re-solve, vehicle speed warnings and glide warnings (natural-motion) in 2026; see MODIFICATIONS.md.
+// Modified for cross-platform Windows support and the fork's fight re-solve, vehicle speed warnings and glide warnings (natural-motion) and a playhead drawn without the lanes in 2026; see MODIFICATIONS.md.
 /**
  * Shoot-mode bottom timeline: transport, a scrubbable second-ruler, and one
  * lane per moving entity (camera first) with draggable mark pills. Reads and
@@ -6,13 +6,14 @@
  * live feedback and commit a single undoable mutate on pointer-up.
  */
 
-import { useMemo, useRef, useState } from 'react'
+import { memo, useMemo, useRef, useState } from 'react'
 import type { PointerEvent as ReactPointerEvent } from 'react'
 import { refightShot, toastRefight, useStore } from '../store'
-import { ShotEvaluator } from '@engine/evaluate'
+import { evaluatorFor } from '../evaluator-cache' // fork (speed)
 import { GAITS } from '@engine/gaits'
 import type { ActorMark, CameraMark, MarkBase, Scene, Shot } from '@engine/types'
 import { SoundLane, addSoundFile } from './SoundLane' // fork (sound)
+import { Playhead, TimeReadout, useShotChecks } from './playhead' // fork (speed)
 import { SOUND_EXTENSIONS, isSoundFileName } from '../../shared/sound-files'
 
 const clamp = (v: number, lo: number, hi: number): number => Math.min(Math.max(v, lo), hi)
@@ -43,7 +44,6 @@ interface DragState {
 export function Timeline(): JSX.Element {
   const scene = useStore((s) => s.scene())
   const shot = useStore((s) => s.shot())
-  const time = useStore((s) => s.time)
   const playing = useStore((s) => s.playing)
   const selection = useStore((s) => s.selection)
   const setTime = useStore((s) => s.setTime)
@@ -75,10 +75,12 @@ export function Timeline(): JSX.Element {
   }
 
   const evaluator = useMemo(
-    () => (scene && shot ? new ShotEvaluator(scene, shot) : null),
+    () => (scene && shot ? evaluatorFor(scene, shot) : null),
     [scene, shot]
   )
-  const crossings = useMemo(() => evaluator?.lineCrossings() ?? [], [evaluator])
+  const { crossings, warnings, glides } = useShotChecks(evaluator)
+  // Fork (speed): the lanes are memoised; they reach the current handlers through this.
+  const handlers = useRef<LaneHandlers | null>(null)
 
   if (!scene || !shot) {
     return <div className="timeline" />
@@ -154,7 +156,7 @@ export function Timeline(): JSX.Element {
       fights = refightShot(sc, sh) // Fork: staged fights follow the new end.
     })
     toastRefight(fights)
-    if (time > next) setTime(next)
+    if (useStore.getState().time > next) setTime(next)
   }
 
   const onFps = (e: React.ChangeEvent<HTMLSelectElement>): void => {
@@ -267,7 +269,7 @@ export function Timeline(): JSX.Element {
   // Fork (sound): a button (file picker) and a drop on the timeline add a sound clip.
   const onAddSound = async (): Promise<void> => {
     const path = await window.blockout.pickFile([{ name: 'Sound', extensions: SOUND_EXTENSIONS }])
-    if (path) await addSoundFile(shot.id, path, Math.round(time * 100) / 100)
+    if (path) await addSoundFile(shot.id, path, Math.round(useStore.getState().time * 100) / 100)
   }
   const onDropSound = (e: React.DragEvent<HTMLDivElement>): void => {
     // Fork (sound): a drop of files is always ours, or Electron would navigate the window to the file.
@@ -278,21 +280,36 @@ export function Timeline(): JSX.Element {
     const files = dropped.filter((f) => isSoundFileName(f.name))
     if (files.length === 0) return
     const lane = bodyRef.current?.querySelector('.timeline-track-lane')?.getBoundingClientRect()
-    const at = lane && lane.width > 0 ? clamp(((e.clientX - lane.left) / lane.width) * duration, 0, duration) : time
+    const at = lane && lane.width > 0 ? clamp(((e.clientX - lane.left) / lane.width) * duration, 0, duration) : useStore.getState().time
     for (const file of files) void addSoundFile(shot.id, window.blockout.pathForFile(file), Math.round(at * 100) / 100)
   }
 
   // Fork: one chip for every 180° crossing; a click goes to the next one after the playhead.
   const camMarks = [...shot.camera.marks].sort((a, b) => a.time - b.time)
   const onNextCrossing = (): void => {
-    const next = crossings.find((c) => camMarks[c.toMark - 1]!.time > time + 1e-3) ?? crossings[0]!
-    const mark = camMarks[next.toMark - 1]!
+    const time = useStore.getState().time
+    const cuts = crossings.flatMap((c) => camMarks[c.toMark - 1] ?? []) // the checks may be an edit behind
+    const mark = cuts.find((m) => m.time > time + 1e-3) ?? cuts[0]
+    if (!mark) return
     setPlaying(false)
     setTime(clamp(mark.time, 0, duration))
     setSelection({ kind: 'mark', entityId: 'camera', markId: mark.id })
   }
 
-  const playheadLeft = `${(clamp(time, 0, duration) / duration) * 100}%`
+  handlers.current = {
+    onSelect: (entityId, markId, shiftKey) => {
+      if (shiftKey) toggleMarkSelected(entityId, markId)
+      else setSelection({ kind: 'mark', entityId, markId })
+    },
+    onBeginDrag: beginDrag,
+    onDelete: deleteMark
+  }
+  /** The marks selected in a lane: one, several, or none. */
+  const selectedIn = (entityId: string): string | string[] | null => {
+    if (selection?.kind === 'mark') return selection.entityId === entityId ? selection.markId : null
+    if (selection?.kind === 'marks') return selection.entityId === entityId || selection.entityId === '*' ? selection.markIds : null
+    return null
+  }
 
   return (
     <div
@@ -322,9 +339,7 @@ export function Timeline(): JSX.Element {
         <button className="btn small" onClick={() => void onAddSound()} title="Add a sound file (voice, effect, music) at the playhead, or drop one on the timeline">
           + Sound
         </button>
-        <span className="timeline-time">
-          t={time.toFixed(1)}s / {duration.toFixed(1)}s
-        </span>
+        <TimeReadout duration={duration} />
         <label className="timeline-field">
           <span>Dur</span>
           <input
@@ -364,7 +379,7 @@ export function Timeline(): JSX.Element {
               🎬 180° line crossed{crossings.length > 1 ? ` ×${crossings.length}` : `: cam mark ${crossings[0]!.fromMark} → ${crossings[0]!.toMark}`}
             </span>
           )}
-          {evaluator?.warnings().map((w) => (
+          {warnings.map((w) => (
             <span
               key={`${w.entityId}-${w.legIndex}-${w.message ?? ''}`}
               className="warning-chip"
@@ -385,7 +400,7 @@ export function Timeline(): JSX.Element {
             </span>
           ))}
           {/* Fork (natural-motion): a bot gliding under a clip that doesn't step it. */}
-          {evaluator?.glides().map((g) => (
+          {glides.map((g) => (
             <span key={`glide-${g.entityId}-${g.from}`} className="warning-chip" style={{ cursor: 'pointer' }} onClick={() => setSelection({ kind: 'entity', entityId: g.entityId })}>
               ⚠ {g.message}
             </span>
@@ -411,24 +426,19 @@ export function Timeline(): JSX.Element {
                 {t}s
               </div>
             ))}
-            <div className="playhead" style={{ left: playheadLeft }} />
+            <Playhead duration={duration} />
           </div>
         </div>
         {lanes.map((lane) => (
           <div className="timeline-track" key={lane.key}>
             {lane.label}
             <Lane
-              lane={lane}
+              entityId={lane.entityId}
+              marks={lane.marks}
               duration={duration}
-              drag={drag}
-              selection={selection}
-              onSelect={(markId, shiftKey) => {
-                if (shiftKey) toggleMarkSelected(lane.entityId, markId)
-                else setSelection({ kind: 'mark', entityId: lane.entityId, markId })
-              }}
-              onBeginDrag={beginDrag}
-              onDelete={deleteMark}
-              laneWidth={laneWidth}
+              drag={drag?.entityId === lane.entityId ? drag : null}
+              selected={selectedIn(lane.entityId)}
+              handlers={handlers}
             />
           </div>
         ))}
@@ -438,21 +448,15 @@ export function Timeline(): JSX.Element {
             Select the camera or an actor and press M, then click the floor to drop marks.
           </div>
         )}
-        <div className="playhead-lanes">
-          <div className="playhead" style={{ left: playheadLeft }} />
-        </div>
+        <Playhead duration={duration} />
         </div>
       </div>
     </div>
   )
 }
 
-interface LaneProps {
-  lane: TimelineLane
-  duration: number
-  drag: DragState | null
-  selection: ReturnType<typeof useStore.getState>['selection']
-  onSelect: (markId: string, shiftKey: boolean) => void
+interface LaneHandlers {
+  onSelect: (entityId: string | 'camera', markId: string, shiftKey: boolean) => void
   onBeginDrag: (
     entityId: string | 'camera',
     mark: MarkBase,
@@ -460,64 +464,57 @@ interface LaneProps {
     e: ReactPointerEvent<HTMLElement>
   ) => void
   onDelete: (entityId: string | 'camera', markId: string) => void
-  laneWidth: () => number
 }
 
-function Lane({
-  lane,
-  duration,
-  drag,
-  selection,
-  onSelect,
-  onBeginDrag,
-  onDelete,
-  laneWidth
-}: LaneProps): JSX.Element {
+interface LaneProps {
+  entityId: string | 'camera'
+  marks: MarkBase[]
+  duration: number
+  /** The live drag, when it is in this lane. */
+  drag: DragState | null
+  selected: string | string[] | null
+  handlers: React.RefObject<LaneHandlers>
+}
+
+/** Fork (speed): memoised, so an edit redraws only the lanes it touched (the store keeps the other marks' identity). */
+const Lane = memo(function Lane({ entityId, marks, duration, drag, selected, handlers }: LaneProps): JSX.Element {
   // 1-based index by time order.
-  const ordered = [...lane.marks].sort((a, b) => a.time - b.time)
+  const ordered = [...marks].sort((a, b) => a.time - b.time)
   const indexOf = new Map(ordered.map((m, i) => [m.id, i + 1]))
+  const isSelected = new Set(typeof selected === 'string' ? [selected] : (selected ?? []))
 
   return (
     <div className="timeline-track-lane">
-      {lane.marks.map((mark) => {
-        const isDragging = drag && drag.entityId === lane.entityId && drag.markId === mark.id
+      {marks.map((mark) => {
+        const isDragging = drag?.markId === mark.id
         const t = isDragging && drag ? drag.time : mark.time
         const hold = isDragging && drag ? drag.hold : mark.hold
-        const w = laneWidth()
-        const width = Math.max(22, (hold / duration) * w)
-        const selected =
-          (selection?.kind === 'mark' &&
-            selection.entityId === lane.entityId &&
-            selection.markId === mark.id) ||
-          (selection?.kind === 'marks' &&
-            (selection.entityId === lane.entityId || selection.entityId === '*') &&
-            selection.markIds.includes(mark.id))
         return (
           <div
             key={mark.id}
-            className={`mark-pill${selected ? ' selected' : ''}`}
-            style={{ left: `${(t / duration) * 100}%`, width }}
-            onPointerDown={(e) => onBeginDrag(lane.entityId, mark, 'move', e)}
+            className={`mark-pill${isSelected.has(mark.id) ? ' selected' : ''}`}
+            style={{ left: `${(t / duration) * 100}%`, width: `max(22px, ${(hold / duration) * 100}%)` }}
+            onPointerDown={(e) => handlers.current?.onBeginDrag(entityId, mark, 'move', e)}
             onClick={(e) => {
               e.stopPropagation()
-              onSelect(mark.id, e.shiftKey)
+              handlers.current?.onSelect(entityId, mark.id, e.shiftKey)
             }}
             onDoubleClick={(e) => {
               e.stopPropagation()
-              onDelete(lane.entityId, mark.id)
+              handlers.current?.onDelete(entityId, mark.id)
             }}
           >
             {indexOf.get(mark.id)}
             <span
               className="stretch"
-              onPointerDown={(e) => onBeginDrag(lane.entityId, mark, 'stretch', e)}
+              onPointerDown={(e) => handlers.current?.onBeginDrag(entityId, mark, 'stretch', e)}
             />
           </div>
         )
       })}
     </div>
   )
-}
+})
 
 /** Locate a mark inside a mutable doc for a committing mutation. */
 function findMarkInDoc(

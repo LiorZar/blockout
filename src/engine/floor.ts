@@ -276,12 +276,13 @@ export function motionRootY(baseY: number, up: number, low: number): number {
  */
 export function posedMoveY(
   body: Body,
-  from: { y: number; joints: Record<string, number> },
-  to: { y: number; joints: Record<string, number> },
+  from: { y: number; joints: Record<string, number>; low?: number },
+  to: { y: number; joints: Record<string, number>; low?: number },
   joints: Record<string, number> | undefined,
   u: number
 ): number {
-  const a = from.y + bodyLowY(body, from.joints)
-  const b = to.y + bodyLowY(body, to.joints)
+  // Fork (speed): `low`, when the caller knows it, is that keyframe's bodyLowY.
+  const a = from.y + (from.low ?? bodyLowY(body, from.joints))
+  const b = to.y + (to.low ?? bodyLowY(body, to.joints))
   return a + (b - a) * u - bodyLowY(body, joints)
 }

@@ -76,7 +76,6 @@ export function ShotLockNote({ scene, mark }: { scene: Scene; mark: CameraMark }
 }
 
 export function ShotPanel({ scene, shot }: { scene: Scene; shot: Shot }): JSX.Element {
-  const time = useStore((s) => s.time)
   const setShotAtTime = useStore((s) => s.setShotAtTime)
   // People first (the default subject), then vehicles, animals and props; never the set kit.
   const people = framingCandidates(scene.entities)
@@ -105,7 +104,7 @@ export function ShotPanel({ scene, shot }: { scene: Scene; shot: Shot }): JSX.El
       setError(r.error)
       return
     }
-    apply(r.spec, r.time ?? time)
+    apply(r.spec, r.time ?? useStore.getState().time)
   }
 
   const applyFields = (): void => {
@@ -127,7 +126,7 @@ export function ShotPanel({ scene, shot }: { scene: Scene; shot: Shot }): JSX.El
     if (angle) spec.angle = angle
     if (lens !== '') spec.lens = lens
     if (dutch) spec.dutchDeg = dutch
-    apply(spec, time)
+    apply(spec, useStore.getState().time)
   }
 
   const label = (id: string): string => nameOf(scene, id)

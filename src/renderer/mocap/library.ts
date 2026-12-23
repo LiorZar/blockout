@@ -13,12 +13,13 @@
 import { useSyncExternalStore } from 'react'
 import * as THREE from 'three'
 import { FBXLoader } from 'three/examples/jsm/loaders/FBXLoader.js'
-import { mocapClip, mocapClipIds, registerMocapClip } from '@engine/mocap/clip'
+import { mocapClip, mocapClipIds, registerMocapClip, type MocapClipSource } from '@engine/mocap/clip'
 import { clipWarp } from '@engine/mocap/gait-clips'
 import { isMocapAsset, mocapLoadDone, mocapRig, registerMocapBody, trackMocapLoad } from '@engine/mocap/registry'
 import type { MocapManifest, MocapManifestClip } from '../../shared/mocap-library'
 import { relayMocap } from '../fight-offthread'
 import { readClipTake } from './clips'
+import type { ClipJob, ClipReply } from './clip-worker'
 import { extractMocap, fileUnit, primaryBones } from './extract'
 
 const BODY_ASSET = { male: 'person.mocapMale', female: 'person.mocapFemale' } as const
@@ -81,14 +82,50 @@ export function mocapClips(): MocapManifestClip[] {
   return clips
 }
 
+/** Fork (speed): parses the clip files off the main thread (clip-worker.ts); null once it can't be used. */
+let parser: Worker | null | undefined
+const parsing = new Map<number, (src: MocapClipSource | null) => void>()
+let jobs = 0
+
+/** A clip file parsed and sampled in the worker; null when it can't be (parse it here then). */
+function parseElsewhere(file: ArrayBuffer, opts: ClipJob['opts']): Promise<MocapClipSource | null> {
+  if (parser === undefined) {
+    try {
+      parser = new Worker(new URL('./clip-worker.ts', import.meta.url), { type: 'module' })
+      parser.onmessage = (e: MessageEvent<ClipReply>): void => {
+        parsing.get(e.data.id)?.('src' in e.data ? e.data.src : null)
+        parsing.delete(e.data.id)
+      }
+      parser.onerror = (): void => {
+        parser = null
+        for (const done of parsing.values()) done(null)
+        parsing.clear()
+      }
+    } catch {
+      parser = null
+    }
+  }
+  const worker = parser
+  if (!worker) return Promise.resolve(null)
+  return new Promise((resolve) => {
+    const id = ++jobs
+    parsing.set(id, resolve)
+    worker.postMessage({ id, file, opts } satisfies ClipJob)
+  })
+}
+
+/** Register a sampled clip with the engine and the fight solver's worker. */
+function registerClip(id: string, src: MocapClipSource): void {
+  registerMocapClip(id, src)
+  relayMocap({ kind: 'clip', id, src }) // fork (fight-speed): the fight solver's worker registers it too
+}
+
 /** Sample a parsed clip file and register it with the engine (the loader's way in, and the tests'). */
 export function registerClipTake(id: string, root: THREE.Object3D, source: string, opts: { fps?: number; loop?: boolean; inPlace?: boolean } = {}): void {
   const t = TEMPLATES.get(source)
   const take = (root as THREE.Object3D & { animations?: THREE.AnimationClip[] }).animations?.[0]
   if (!t || !take) throw new Error(`clip ${id}: ${t ? 'no take in the file' : `${source} isn't loaded`}`)
-  const src = readClipTake(root, take, { unit: t.unit, fps: opts.fps ?? 30, source, loop: opts.loop, inPlace: opts.inPlace })
-  registerMocapClip(id, src)
-  relayMocap({ kind: 'clip', id, src }) // fork (fight-speed): the fight solver's worker registers it too
+  registerClip(id, readClipTake(root, take, { unit: t.unit, fps: opts.fps ?? 30, source, loop: opts.loop, inPlace: opts.inPlace }))
 }
 
 function notify(): void {
@@ -129,14 +166,18 @@ export function loadMocapLibrary(): Promise<void> {
       const source = (c.character && byName.get(c.character)) || BODY_ASSET.male
       if (!TEMPLATES.has(source)) continue
       try {
-        const root = new FBXLoader().parse(await api.mocapRead(c.file), '')
-        registerClipTake(c.key, root, source, { fps: c.fps, loop: c.loop, inPlace: c.inPlace })
+        const file = await api.mocapRead(c.file)
+        const src = await parseElsewhere(file, { unit: TEMPLATES.get(source)!.unit, fps: c.fps ?? 30, source, loop: c.loop, inPlace: c.inPlace })
+        if (src) registerClip(c.key, src)
+        else registerClipTake(c.key, new FBXLoader().parse(file, ''), source, { fps: c.fps, loop: c.loop, inPlace: c.inPlace })
         ok++
         sampled++
       } catch (e) {
         console.warn(`[mocap] clip ${c.key} (${c.file}) didn't load: ${e instanceof Error ? e.message : String(e)}`)
       }
     }
+    parser?.terminate()
+    parser = undefined
     console.log(`[mocap] library: ${manifest.characters.length} characters, ${manifest.clips.length} clips, ${ok} sampled`)
     notify()
     warmClipWarps()

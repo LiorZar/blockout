@@ -1,19 +1,12 @@
 /**
  * Shared overlay resources (fork addition, main-thread; see MODIFICATIONS.md).
  *
- * SceneManager rebuilds every mark's spike tape on every document change and
- * the selected lane's time labels on every selection change. A staged bot
- * fight lays ~800 marks, and each `markMesh` made two box geometries, a
- * material, a canvas, a texture and a sprite material (and each label a
- * canvas and a texture): ~50 ms on the commit, and hundreds of textures to
- * upload on the next frame. Marks now share them: the tape's geometries and
- * material per colour, the number's texture and sprite material per number,
- * a time label's per text and colour. Each is made once by the builders'
- * own `markMesh` / `labelSprite` and cloned (`Object3D.clone` shares
- * geometry and material), so marks look as before; shared resources are
- * flagged and a rebuild never disposes them. A number is a canvas the first
- * time: past a couple of dozen new ones in one task (a staging's hundreds)
- * they are made while the editor idles and join their marks a moment later.
+ * SceneManager rebuilds the selected lane's time labels on every selection
+ * change, and each `labelSprite` makes a canvas and a texture. They share one
+ * per text and colour here: made once by the builders' own `labelSprite` and
+ * cloned (`Object3D.clone` shares geometry and material), so labels look as
+ * before; shared resources are flagged and a rebuild never disposes them. The
+ * marks themselves are one field (mark-field.ts).
  *
  * `warmOverlay` compiles the overlay's and the selection's shader programs
  * (`compileAsync`) and takes them into use while the editor idles, so the
@@ -23,7 +16,8 @@
  */
 
 import * as THREE from 'three'
-import { labelSprite, markMesh } from './builders'
+import { labelSprite } from './builders'
+import { MarkField } from './mark-field'
 
 const SHARED = 'overlayShared'
 
@@ -52,97 +46,12 @@ function shareAll(o: THREE.Object3D): void {
   })
 }
 
-/** The tape of a colour (markMesh's two bars), and the number sprite of an index. */
-const tapes = new Map<string, THREE.Mesh[]>()
-const numbers = new Map<number, THREE.Sprite>()
 const labels = new Map<string, THREE.Sprite>()
 
 /** Run `f` when the editor idles. */
 function idle(f: () => void): void {
   if (typeof requestIdleCallback === 'function') requestIdleCallback(f)
   else setTimeout(f, 0)
-}
-
-/** A template part that won't be used: its own resources freed (they were never drawn). */
-function disposeOf(o: THREE.Mesh | THREE.Sprite): void {
-  if (!(o instanceof THREE.Sprite)) o.geometry.dispose()
-  const m = o.material as THREE.Material & { map?: THREE.Texture | null }
-  m.map?.dispose()
-  m.dispose()
-}
-
-/** markMesh(color, index)'s halves this cache doesn't have yet (the tape of the colour, the number), made by markMesh and shared. */
-function make(color: string, index: number): void {
-  const g = markMesh(color, index)
-  const bars = g.children.filter((c): c is THREE.Mesh => c instanceof THREE.Mesh)
-  const sprite = g.children.find((c): c is THREE.Sprite => c instanceof THREE.Sprite)!
-  // The half already shared is dropped (never drawn); the other half becomes the shared one.
-  if (tapes.has(color)) for (const b of bars) disposeOf(b)
-  else {
-    for (const b of bars) shareAll(b)
-    tapes.set(color, bars)
-  }
-  if (numbers.has(index)) disposeOf(sprite)
-  else {
-    shareAll(sprite)
-    numbers.set(index, sprite)
-  }
-}
-
-/**
- * New numbers made at once in one task: a mark added, a lane edited. Past that (a staged fight lays hundreds of marks,
- * and each new number is a canvas) they are made a slice at a time while the editor idles and join their marks then.
- */
-const NEW_NUMBERS_AT_ONCE = 24
-const NUMBERS_A_SLICE = 48
-let madeNow = 0
-/** Marks waiting for their number, by index. */
-const waiting = new Map<number, { color: string; marks: THREE.Group[] }>()
-let slicing = false
-
-function atOnce(): boolean {
-  if (madeNow === 0)
-    queueMicrotask(() => {
-      madeNow = 0
-    })
-  return madeNow++ < NEW_NUMBERS_AT_ONCE
-}
-
-function makeWaiting(): void {
-  slicing = false
-  let n = 0
-  for (const [index, w] of waiting) {
-    if (n++ === NUMBERS_A_SLICE) break
-    waiting.delete(index)
-    if (!numbers.has(index)) make(w.color, index)
-    const number = numbers.get(index)!
-    // A mark the overlay has rebuilt away since gets none.
-    for (const g of w.marks) if (g.parent) g.add(number.clone())
-  }
-  if (waiting.size > 0 && !slicing) {
-    slicing = true
-    idle(makeWaiting)
-  }
-}
-
-/** markMesh(color, index), its resources shared with every other mark of that colour and number (see NEW_NUMBERS_AT_ONCE). */
-export function sharedMarkMesh(color: string, index: number): THREE.Group {
-  if (!tapes.has(color) || (!numbers.has(index) && !waiting.has(index) && atOnce())) make(color, index)
-  const group = new THREE.Group()
-  group.name = 'mark'
-  for (const m of tapes.get(color)!) group.add(m.clone())
-  const number = numbers.get(index)
-  if (number) group.add(number.clone())
-  else {
-    const w = waiting.get(index)
-    if (w) w.marks.push(group)
-    else waiting.set(index, { color, marks: [group] })
-    if (!slicing) {
-      slicing = true
-      idle(makeWaiting)
-    }
-  }
-  return group
 }
 
 /** labelSprite(text, color), its texture and material shared with every label of that text and colour. */
@@ -200,7 +109,9 @@ export function warmOverlay(renderer: THREE.WebGLRenderer, scene: THREE.Scene, c
   warmed.set(renderer, fog)
   if (!warm) {
     warm = new THREE.Group()
-    warm.add(sharedMarkMesh('#f5a524', 1), sharedLabelSprite('t=0.0s', '#f5a524'))
+    const marks = new MarkField()
+    marks.set([{ position: { x: 0, y: 0, z: 0 }, color: '#f5a524', index: 1 }])
+    warm.add(marks.group, sharedLabelSprite('t=0.0s', '#f5a524'))
     const line = new THREE.Line(
       new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3(1, 0, 0)]),
       new THREE.LineDashedMaterial({ color: 0x7dd3fc, dashSize: 0.15, gapSize: 0.1, transparent: true, opacity: 0.8 })

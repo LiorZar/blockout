@@ -1,6 +1,5 @@
-// Fork addition (main-thread, 2026): the editor overlay's marks and time labels share their geometry, materials and
-// textures (a staged bot fight lays ~800 marks), look as the builders make them, and a rebuild never frees the shared
-// ones; see MODIFICATIONS.md.
+// Fork addition (main-thread, 2026): the editor overlay's time labels share their materials and textures, look as the
+// builders make them, and a rebuild never frees the shared ones; see MODIFICATIONS.md.
 import { beforeAll, describe, expect, it, vi } from 'vitest'
 import * as THREE from 'three'
 
@@ -9,8 +8,8 @@ beforeAll(() => {
   vi.stubGlobal('document', { createElement: () => ({ width: 0, height: 0, getContext: () => null }) })
 })
 
-const { labelSprite, markMesh } = await import('@renderer/viewport/builders')
-const { isShared, sharedLabelSprite, sharedMarkMesh, warmOverlay } = await import('@renderer/viewport/overlay-cache')
+const { labelSprite } = await import('@renderer/viewport/builders')
+const { isShared, sharedLabelSprite, warmOverlay } = await import('@renderer/viewport/overlay-cache')
 
 /** An object tree's shape: names, types, transforms and the parts' colours. */
 function shape(o: THREE.Object3D): unknown {
@@ -28,51 +27,6 @@ function shape(o: THREE.Object3D): unknown {
 }
 
 describe('shared overlay resources', () => {
-  it('a mark is markMesh as the builders make it', () => {
-    expect(shape(sharedMarkMesh('#f5a524', 3))).toEqual(shape(markMesh('#f5a524', 3)))
-    expect(shape(sharedMarkMesh('#7dd3fc', 12))).toEqual(shape(markMesh('#7dd3fc', 12)))
-  })
-
-  it('marks share the tape per colour and the number per index; every resource is flagged shared', () => {
-    const a = sharedMarkMesh('#ff0000', 1)
-    const b = sharedMarkMesh('#ff0000', 2)
-    const c = sharedMarkMesh('#00ff00', 1)
-    const meshes = (g: THREE.Group): THREE.Mesh[] => g.children.filter((x): x is THREE.Mesh => x instanceof THREE.Mesh)
-    const sprite = (g: THREE.Group): THREE.Sprite => g.children.find((x): x is THREE.Sprite => x instanceof THREE.Sprite)!
-    expect(meshes(a).map((m) => m.geometry)).toEqual(meshes(b).map((m) => m.geometry))
-    expect(meshes(a)[0]!.material).toBe(meshes(b)[0]!.material)
-    expect(meshes(a)[0]!.material).not.toBe(meshes(c)[0]!.material)
-    expect(sprite(a).material).toBe(sprite(c).material)
-    expect(sprite(a).material).not.toBe(sprite(b).material)
-    expect(a).not.toBe(sharedMarkMesh('#ff0000', 1))
-    for (const g of [a, b, c]) {
-      for (const m of meshes(g)) expect(isShared(m.geometry) && isShared(m.material as THREE.Material)).toBe(true)
-      expect(isShared(sprite(g).material) && isShared(sprite(g).material.map)).toBe(true)
-    }
-    // What a mark doesn't share isn't flagged.
-    expect(isShared(markMesh('#ff0000', 1).children[0] as unknown as THREE.Mesh)).toBe(false)
-    expect(isShared((markMesh('#ff0000', 1).children[0] as THREE.Mesh).geometry)).toBe(false)
-  })
-
-  it('past 24 new numbers in one task, the rest join their marks once the editor idles; a mark rebuilt away gets none', async () => {
-    const parent = new THREE.Group()
-    const marks = Array.from({ length: 30 }, (_, i) => sharedMarkMesh('#ff0000', 500 + i))
-    parent.add(...marks)
-    const numbered = (g: THREE.Group): boolean => g.children.some((c) => c instanceof THREE.Sprite)
-    expect(marks.map(numbered)).toEqual([...Array(24).fill(true), ...Array(6).fill(false)])
-    // Rebuilt away before the idle slice; and the same index again meanwhile waits too.
-    parent.remove(marks[29]!)
-    const again = sharedMarkMesh('#00ff00', 528)
-    parent.add(again)
-    await new Promise((r) => setTimeout(r, 20))
-    expect(marks.slice(0, 29).map(numbered)).toEqual(Array(29).fill(true))
-    expect(numbered(marks[29]!)).toBe(false)
-    expect(numbered(again)).toBe(true)
-    expect(shape(marks[27]!)).toEqual(shape(markMesh('#ff0000', 527)))
-    // The next task makes new numbers at once again.
-    expect(numbered(sharedMarkMesh('#ff0000', 600))).toBe(true)
-  })
-
   it('a time label is labelSprite, shared per text and colour', () => {
     const a = sharedLabelSprite('t=1.5s', '#f5a524')
     expect(shape(a)).toEqual(shape(labelSprite('t=1.5s', '#f5a524')))

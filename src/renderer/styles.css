@@ -384,9 +384,16 @@ input[type='color'] {
   position: sticky; top: 0; z-index: 4; padding: 0 24px 0 140px;
   background: var(--bg-panel); border-bottom: 1px solid var(--border);
 }
-.playhead-lanes { position: absolute; top: 0; bottom: 0; left: 140px; right: 24px; pointer-events: none; }
+.playhead-lanes {
+  position: absolute; top: 0; bottom: 0; left: 140px; right: 24px; pointer-events: none; z-index: 3;
+  overflow: clip; overflow-clip-margin: 6px;
+}
+.timeline-ruler .playhead-lanes { left: 0; right: 0; }
 
-.timeline-track { display: flex; height: 34px; padding-right: 24px; border-bottom: 1px solid var(--border); }
+.timeline-track {
+  display: flex; height: 34px; padding-right: 24px; border-bottom: 1px solid var(--border);
+  content-visibility: auto; contain-intrinsic-height: 34px; /* Fork: a lane scrolled away costs nothing. */
+}
 
 .timeline-track-label {
   width: 140px; flex-shrink: 0; display: flex; align-items: center; gap: 6px;
@@ -424,13 +431,14 @@ input[type='color'] {
 }
 .sound-menu label { display: flex; flex-direction: column; gap: 3px; }
 
+/* Fork: as wide as its lane, so translateX(%) is a share of the shot. */
 .playhead {
-  position: absolute; top: 0; bottom: 0; width: 1px;
-  background: var(--accent); z-index: 3; pointer-events: none;
+  position: absolute; top: 0; bottom: 0; left: 0; width: 100%;
+  border-left: 1px solid var(--accent); pointer-events: none; will-change: transform;
 }
 
 .timeline-ruler .playhead::before {
-  content: ''; position: absolute; top: 0; left: -5px;
+  content: ''; position: absolute; top: 0; left: -6px;
   border: 5px solid transparent; border-top-color: var(--accent);
 }
 

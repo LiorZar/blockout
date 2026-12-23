@@ -65,7 +65,7 @@ test('the playhead stands on its tick and on a mark at the same time', async () 
     await seek(t)
     const x = await tick(t)
     expect(Math.abs((await left('.timeline-ruler .playhead')) - x)).toBeLessThan(1)
-    expect(Math.abs((await left('.playhead-lanes .playhead')) - x)).toBeLessThan(1)
+    expect(Math.abs((await left('.timeline-content > .playhead-lanes .playhead')) - x)).toBeLessThan(1)
     expect(Math.abs((await left(`.timeline-track-lane .mark-pill:nth-child(${mark})`)) - x)).toBeLessThan(1)
   }
   expect(await page.evaluate(`(() => { const b = document.querySelector('.timeline-body'); return b.scrollWidth - b.clientWidth })()`)).toBe(0)
@@ -91,8 +91,8 @@ test('the ruler and its playhead stay in view when the lanes scroll', async () =
   })()`)) as [number, number]
   expect(scrolled).toBe(400)
   expect(Math.abs(rulerOffset)).toBeLessThan(1)
-  expect(Math.abs((await left('.timeline-ruler .playhead')) - (await left('.playhead-lanes .playhead')))).toBeLessThan(1)
-  const line = (await page.locator('.playhead-lanes .playhead').boundingBox())!
+  expect(Math.abs((await left('.timeline-ruler .playhead')) - (await left('.timeline-content > .playhead-lanes .playhead')))).toBeLessThan(1)
+  const line = (await page.locator('.timeline-content > .playhead-lanes .playhead').boundingBox())!
   const body = (await page.locator('.timeline-body').boundingBox())!
   expect(line.y + line.height).toBeGreaterThanOrEqual(body.y + body.height - 1)
   await page.evaluate(`document.querySelector('.timeline-content').lastElementChild.remove()`)

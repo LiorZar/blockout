@@ -508,7 +508,6 @@ function SceneInspector({ scene, shot }: { scene: Scene; shot: Shot }): JSX.Elem
 function ShotSection({ scene, shot }: { scene: Scene; shot: Shot }): JSX.Element {
   const mutate = useMutate()
   const setTime = useStore((s) => s.setTime)
-  const time = useStore((s) => s.time)
 
   return (
     <div className="panel-section">
@@ -538,7 +537,7 @@ function ShotSection({ scene, shot }: { scene: Scene; shot: Shot }): JSX.Element
               if (sc) fights = refightShot(sc, sh)
             })
             toastRefight(fights)
-            if (time > next) setTime(next)
+            if (useStore.getState().time > next) setTime(next)
           }}
         />
       </div>
@@ -901,13 +900,13 @@ function MotionPresetsSection({
   entity: Entity
 }): JSX.Element {
   const mutate = useMutate()
-  const time = useStore((s) => s.time)
   const toast = useStore((s) => s.toast)
   const [category, setCategory] = useState<MotionPreset['category']>('fight')
   useMocapLoaded() // fork: clip motions once the library loads
   const body = { assetId: entity.assetId, params: entity.params, scale: entity.transform.scale }
 
   const apply = (preset: MotionPreset): void => {
+    const time = useStore.getState().time // fork (speed): read when used; the panel doesn't re-render as the shot plays
     // Where the character stands at the playhead — the motion plays from
     // there. Keyframe `move` offsets (jump height, crawl distance, stair
     // climb) are applied along the character's heading.
@@ -1036,7 +1035,6 @@ function ActionPresetsSection({
   entity: Entity
 }): JSX.Element {
   const mutate = useMutate()
-  const time = useStore((s) => s.time)
   const toast = useStore((s) => s.toast)
   const [presetId, setPresetId] = useState(ACTION_PRESETS[0]!.id)
   const preset = ACTION_PRESETS.find((p) => p.id === presetId)
@@ -1044,6 +1042,7 @@ function ActionPresetsSection({
 
   const apply = (): void => {
     if (!preset) return
+    const time = useStore.getState().time
     const remaining = shot.duration - time
     if (remaining < 1) {
       toast('Not enough shot left after the playhead — move it earlier.', 'info')
@@ -1486,11 +1485,10 @@ function MultiMarkInspector({
  */
 function CameraPoseSection({ scene, shot }: { scene: Scene; shot: Shot }): JSX.Element {
   const mutate = useMutate()
-  const time = useStore((s) => s.time)
 
   const ordered = [...shot.camera.marks].sort((a, b) => a.time - b.time)
-  let active: CameraMark | undefined = ordered[0]
-  for (const m of ordered) if (m.time <= time + 1e-6) active = m
+  // Fork (speed): re-renders when the playhead reaches another mark, not every frame.
+  const active: CameraMark | undefined = ordered[useStore((s) => Math.max(0, ordered.filter((m) => m.time <= s.time + 1e-6).length - 1))]
 
   const editActive = (label: string, fn: (m: CameraMark) => void): void => {
     if (!active) return

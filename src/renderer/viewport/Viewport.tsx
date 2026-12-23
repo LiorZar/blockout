@@ -5,7 +5,7 @@
  * empty states, and the reference-video underlay.
  */
 
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useStore } from '../store'
 import { emit, type FramingKind } from '../bus'
 import { SceneManager } from './SceneManager'
@@ -20,7 +20,6 @@ function Hud(): JSX.Element | null {
   const doc = useStore((s) => s.doc)
   const sceneId = useStore((s) => s.sceneId)
   const shotId = useStore((s) => s.shotId)
-  const time = useStore((s) => s.time)
   const mutate = useStore((s) => s.mutate)
   const mode = useStore((s) => s.mode)
   const showMarks = useStore((s) => s.showMarks)
@@ -30,12 +29,10 @@ function Hud(): JSX.Element | null {
 
   const scene = doc?.scenes.find((s) => s.id === sceneId)
   const shot = scene?.shots.find((s) => s.id === shotId)
+  // Lens at playhead (from marks; default 35). Fork (speed): re-renders when the lens changes, not every frame.
+  const sorted = useMemo(() => [...(shot?.camera.marks ?? [])].sort((a, b) => a.time - b.time), [shot?.camera.marks])
+  const lens = useStore((s) => sorted[Math.max(0, sorted.filter((m) => m.time <= s.time + 1e-6).length - 1)]?.focalLength ?? 35)
   if (!shot) return null
-
-  // Lens at playhead (from marks; default 35).
-  const sorted = [...shot.camera.marks].sort((a, b) => a.time - b.time)
-  let lens = sorted[0]?.focalLength ?? 35
-  for (const m of sorted) if (m.time <= time + 1e-6) lens = m.focalLength
 
   const cycleLens = (): void => {
     const idx = LENS_SET.findIndex((l) => l >= Math.round(lens))
@@ -357,7 +354,12 @@ export function Viewport(): JSX.Element {
   useEffect(() => {
     if (!canvasRef.current) return
     const manager = new SceneManager(canvasRef.current)
-    manager.onViewRect = (rect) => setViewRect(rect)
+    manager.onViewRect = (rect) =>
+      setViewRect((prev) =>
+        prev?.x === rect?.x && prev?.y === rect?.y && prev?.w === rect?.w && prev?.h === rect?.h
+          ? prev
+          : rect
+      )
     manager.onPipRect = (rect) =>
       setPipRect((prev) =>
         prev?.x === rect?.x && prev?.y === rect?.y && prev?.w === rect?.w && prev?.h === rect?.h

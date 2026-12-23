@@ -1,4 +1,4 @@
-// Modified in this fork (2026): live shot marks (shot-track.ts) solved from the lens asked for, lockFacing actor marks, held weapons, posed moves stay on the floor (floor.ts), root angles on the shortest arc, mocap clip marks (mocap/clip-marks.ts), the speed on a mark's arrival, bot footwork windows (the legs handed to clipStateAt), a tracked person aimed at its posed body when low (track-aim.ts), a leg into a posed move on the gait it departs with, a bot's foot phase (mocap/loop-phase.ts), a bot's speed as its first leg sets off, the entity states alone (evaluateEntities), speed warnings that know what a vehicle can do, legs bent by mark handles, glide warnings (drama/glide.ts), acting tracks (drama/apply.ts), props in a hand (drama/holds.ts); see MODIFICATIONS.md.
+// Modified in this fork (2026): live shot marks (shot-track.ts) solved from the lens asked for, lockFacing actor marks, held weapons, posed moves stay on the floor (floor.ts), root angles on the shortest arc, mocap clip marks (mocap/clip-marks.ts), the speed on a mark's arrival, bot footwork windows (the legs handed to clipStateAt), a tracked person aimed at its posed body when low (track-aim.ts), a leg into a posed move on the gait it departs with, a bot's foot phase (mocap/loop-phase.ts), a bot's speed as its first leg sets off, the entity states alone (evaluateEntities), speed warnings that know what a vehicle can do, legs bent by mark handles, glide warnings (drama/glide.ts), acting tracks (drama/apply.ts), props in a hand (drama/holds.ts), leg paths and plant-lock samples kept while what they read is unchanged; see MODIFICATIONS.md.
 /**
  * The heart of Blockout: state(t).
  *
@@ -12,7 +12,7 @@
 import { assetSpec, entityHeight } from './assets'
 import { verticalFov } from './camera'
 import { easedProgress, lerp, lerpAngle, smoothstep } from './easing'
-import { posedMoveY } from './floor'
+import { bodyLowY, posedMoveY } from './floor'
 import { clipPosition, clipStateAt } from './mocap/clip-marks'
 import { loopPhaseAt } from './mocap/loop-phase'
 import { GAITS, checkSpeed, type SpeedVerdict } from './gaits'
@@ -26,6 +26,8 @@ import { trackAim } from './track-aim'
 import { glideWarnings, type GlideWarning } from './drama/glide'
 import { finalSampler, type FinalPose } from './mocap/final-pose'
 import { animationInput, botInput } from './mocap/inputs'
+import { mocapClipVersion } from './mocap/clip'
+import { mocapVersion } from './mocap/registry'
 import { seatSpots, seatUnder, seatTopOver } from './mocap/library-clips'
 import { applyActing, gazeContext } from './drama/apply'
 import type { LookMemo } from './drama/acting'
@@ -39,6 +41,7 @@ import type {
   CameraState,
   Entity,
   EntityState,
+  EntityTrack,
   GaitId,
   MarkBase,
   Scene,
@@ -111,6 +114,26 @@ function departSpeed(leg: Leg<ActorMark>): number {
   return (easedProgress(du, leg.from.easeOut, leg.to.easeIn) * leg.path.length) / (du * (leg.arriveTime - leg.departTime))
 }
 
+/**
+ * Fork (speed): a leg's path, kept with its destination mark. An edit leaves the other marks the same objects
+ * (share.ts), so only the legs it bent are sampled again. The numbers that shape a path are compared, so a mark
+ * changed in place (a solver's own working copy) gets a new one.
+ */
+const LEG_PATHS = new WeakMap<MarkBase, { shape: (number | undefined)[]; path: Path }>()
+
+function legPath(from: MarkBase, to: MarkBase): Path {
+  const shape: (number | undefined)[] = [from.position.x, from.position.y, from.position.z, to.position.x, to.position.y, to.position.z]
+  for (const h of [from.handle, to.handle]) shape.push(h?.x, h?.y, h?.z)
+  for (const v of to.via ?? []) shape.push(v.x, v.y, v.z)
+  const known = LEG_PATHS.get(to)
+  if (known && known.shape.length === shape.length && known.shape.every((v, i) => Object.is(v, shape[i]))) return known.path
+  // The path keeps its own copies of the points: a mark moved in place must not reach into it.
+  const copy = (v: V3): V3 => ({ x: v.x, y: v.y, z: v.z })
+  const path = new Path([copy(from.position), ...(to.via ?? []).map(copy), copy(to.position)], undefined, { out: from.handle, in: to.handle })
+  LEG_PATHS.set(to, { shape, path })
+  return path
+}
+
 function buildLegs<M extends MarkBase>(marks: M[]): Leg<M>[] {
   const sorted = [...marks].sort((a, b) => a.time - b.time)
   const legs: Leg<M>[] = []
@@ -122,8 +145,7 @@ function buildLegs<M extends MarkBase>(marks: M[]): Leg<M>[] {
     // teleport; truncate the hold so there is always a real travel window.
     const departTime = Math.min(from.time + from.hold, Math.max(from.time, to.time - 0.1))
     const arriveTime = Math.max(to.time, departTime + 0.001)
-    const points: V3[] = [from.position, ...(to.via ?? []), to.position]
-    const path = new Path(points, undefined, { out: from.handle, in: to.handle })
+    const path = legPath(from, to)
     legs.push({ from, to, departTime, arriveTime, path, distanceBefore })
     distanceBefore += path.length
   }
@@ -145,8 +167,8 @@ function evaluateTrack<M extends MarkBase>(
   atMark: M | null
   legProgress: number
 } {
-  const sorted = [...marks].sort((a, b) => a.time - b.time)
-  const first = sorted[0]!
+  // Fork (speed): the legs are in time order already.
+  const first = legs[0]?.from ?? [...marks].sort((a, b) => a.time - b.time)[0]!
   // Only handle "before the first mark" here — holding AT a mark is the
   // legs loop's job, which respects the truncated departure time (a hold
   // reaching past the next mark's arrival is shortened, not honored).
@@ -228,6 +250,9 @@ export function actorTrajectory(marks: ActorMark[]) {
   return (t: number) => evaluateTrack(marks, legs, t)
 }
 
+/** Fork (speed): a bot's plant-lock memos and what they were worked out from, by its track (`ShotEvaluator.plantMemo`). */
+const PLANT_MEMOS = new WeakMap<EntityTrack, { reads: unknown[]; memos: Map<string, object> }>()
+
 export class ShotEvaluator {
   readonly scene: Scene
   readonly shot: Shot
@@ -242,10 +267,14 @@ export class ShotEvaluator {
   /** Fork (qa-fixes): false leaves a bot's feet to its clips (no footwork windows, mocap/footwork.ts): the fight solve's own checks. */
   private readonly footwork: boolean
 
-  constructor(scene: Scene, shot: Shot, opts: { footwork?: boolean } = {}) {
+  /** Fork (speed): the scene and shot are the store's own, so never change in place: a bot's samples may outlive this evaluator (`plantMemo`). */
+  private readonly committed: boolean
+
+  constructor(scene: Scene, shot: Shot, opts: { footwork?: boolean; committed?: boolean } = {}) {
     this.scene = scene
     this.shot = shot
     this.footwork = opts.footwork ?? true
+    this.committed = opts.committed ?? false
     this.cameraLegs = shot.camera.marks.length >= 2 ? buildLegs(shot.camera.marks) : []
     this.rigNoise = new RigNoise(shot.camera.rig, shot.camera.seed)
 
@@ -396,6 +425,44 @@ export class ShotEvaluator {
 
   private samplers = new Map<string, ReturnType<typeof finalSampler>>()
 
+  /** Fork (speed): the lowest point of a posed mark's body, worked out once per evaluator (every frame of its legs reads it). */
+  private keyframeLow(entity: Entity, mark: ActorMark): number | undefined {
+    if (!this.committed) return undefined
+    let low = this.keyframeLows.get(mark)
+    if (low === undefined) this.keyframeLows.set(mark, (low = bodyLowY({ assetId: entity.assetId, params: entity.params, scale: entity.transform.scale }, mark.joints)))
+    return low
+  }
+  private keyframeLows = new Map<ActorMark, number>()
+
+  /**
+   * Fork (speed): the object a bot's plant-lock samples are kept under (`BotInputs.memo`), one per `use`. A bot whose
+   * states come from its own track alone keeps it into the next document's evaluator while that track (and the entity,
+   * the fights, the shot's length, the clips) is unchanged, so an edit elsewhere doesn't work out its feet again. One
+   * that reads another entity (a ride, a held weapon, a seat, acting) starts over with each evaluator.
+   */
+  plantMemo(entityId: string, use: string): object {
+    const key = `${use}|${entityId}`
+    let memo = this.plantMemos.get(key)
+    if (!memo) this.plantMemos.set(key, (memo = this.carriedMemo(entityId, use) ?? {}))
+    return memo
+  }
+  private plantMemos = new Map<string, object>()
+
+  private carriedMemo(entityId: string, use: string): object | null {
+    if (!this.committed) return null
+    const info = this.entityLegs.get(entityId)
+    const track = this.take?.tracks.find((tr) => tr.entityId === entityId)
+    if (!info || !track || info.drama || track.acting || info.entity.attachedTo) return null
+    if (track.marks.some((m) => m.attachTo || m.gait === 'sit')) return null
+    if (this.scene.entities.some((e) => e.heldBy?.entityId === entityId)) return null
+    const reads: unknown[] = [info.entity, this.scene.fights, this.shot.duration, this.performanceStart, this.footwork, mocapClipVersion(), mocapVersion()]
+    let kept = PLANT_MEMOS.get(track)
+    if (!kept || kept.reads.some((v, i) => !Object.is(v, reads[i]))) PLANT_MEMOS.set(track, (kept = { reads, memos: new Map() }))
+    let memo = kept.memos.get(use)
+    if (!memo) kept.memos.set(use, (memo = {}))
+    return memo
+  }
+
   finalPoseAt(id: string, t: number, states?: EntityState[]): FinalPose | undefined {
     const time = Math.min(Math.max(0, t), this.shot.duration)
     const entity = this.scene.entities.find((e) => e.id === id)
@@ -427,7 +494,7 @@ export class ShotEvaluator {
     }
     const input = inputAt(absolute)!
     if (entity.assetId.startsWith('person.mocap'))
-      botInput(entity, st, input, { inputAt, stateAt, memo: this, fights: this.scene.fights, held: new Set() })
+      botInput(entity, st, input, { inputAt, stateAt, memo: this.plantMemo(id, 'pose'), fights: this.scene.fights, held: new Set() })
     let sample = this.samplers.get(id)
     if (!sample) this.samplers.set(id, (sample = finalSampler(entity)))
     return sample(st, input)
@@ -523,8 +590,8 @@ export class ShotEvaluator {
               ...r.position,
               y: posedMoveY(
                 { assetId: entity.assetId, params: entity.params, scale: entity.transform.scale },
-                { y: from.position.y, joints: from.joints },
-                { y: to.position.y, joints: to.joints },
+                { y: from.position.y, joints: from.joints, low: this.keyframeLow(entity, from) },
+                { y: to.position.y, joints: to.joints, low: this.keyframeLow(entity, to) },
                 joints,
                 easedProgress(r.legProgress, from.easeOut, to.easeIn)
               )

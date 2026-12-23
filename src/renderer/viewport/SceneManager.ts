@@ -1,4 +1,4 @@
-// Modified for the fork (explicit framing subjects, selection chrome in exports, held weapons, armed placement over the gizmo, a ground and sky behind the action, clear camera views for framings and follow moves, mocap bots and their clips, flush-proof export renders, editor-only set dressing kept out of exports, the viewport's look shared with exports, a night fill on the cast, a depth range measured on the frame's own matrices, marks sharing their resources and the overlay's shaders compiled ahead, a bot's planted feet held through its crossfades) in 2026; see MODIFICATIONS.md.
+// Modified for the fork (explicit framing subjects, selection chrome in exports, held weapons, armed placement over the gizmo, a ground and sky behind the action, clear camera views for framings and follow moves, mocap bots and their clips, flush-proof export renders, editor-only set dressing kept out of exports, the viewport's look shared with exports, a night fill on the cast, a depth range measured on the frame's own matrices, marks sharing their resources and the overlay's shaders compiled ahead, a bot's planted feet held through its crossfades, marks drawn as one field, frames drawn only when something changed) in 2026; see MODIFICATIONS.md.
 /**
  * SceneManager — the imperative three.js world behind the Viewport.
  *
@@ -19,7 +19,8 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import { Sky } from 'three/examples/jsm/objects/Sky.js'
 import { ViewHelper } from 'three/examples/jsm/helpers/ViewHelper.js'
 import { DropInViewer, SceneFormat } from '@mkkellogg/gaussian-splats-3d'
-import { ShotEvaluator } from '@engine/evaluate'
+import type { ShotEvaluator } from '@engine/evaluate'
+import { evaluatorFor } from '../evaluator-cache' // fork (speed)
 import { newId } from '@engine/ids'
 import { animationInput } from '@engine/mocap/inputs'
 import {
@@ -41,7 +42,9 @@ import { useStore, selectedEntityIds, releaseHeldBy } from '../store'
 import { getSoundPlayer } from '../sound/player' // fork (sound)
 import { on } from '../bus'
 import { buildAsset, labelSprite, type AnimInput, type BuiltAsset } from './builders'
-import { isShared, sharedLabelSprite, sharedMarkMesh, warmOverlay } from './overlay-cache' // fork (main-thread)
+import { isShared, sharedLabelSprite, warmOverlay } from './overlay-cache' // fork (main-thread)
+import { MarkField, type FieldMark } from './mark-field' // fork (speed)
+import { LanePaths, type LanePath } from './lane-paths' // fork (speed)
 import { heldWeaponMatrix, steadyArm } from './hold'
 import { canHoldWeapons, weaponSpec, type HeldWeapon } from '@engine/weapons'
 import { personDims } from '@engine/skeleton'
@@ -56,6 +59,9 @@ import { registerDramaGeometry } from '../drama-geometry'
 import { botInput } from '../mocap/scene'
 
 const RAD2DEG = 180 / Math.PI
+
+/** Fork (speed): how often a view nothing has changed in is drawn anyway. */
+const IDLE_REDRAW_MS = 1000
 
 /**
  * Recording feel per Control setting. `rate` is the exponential-approach
@@ -143,8 +149,7 @@ export class SceneManager {
   private tintedMaterials: { mat: THREE.MeshStandardMaterial; emissive: number; intensity: number }[] = []
 
   private evaluator: ShotEvaluator | null = null
-  /** Fork (mocap clips): a camera-less evaluator and its states by time, for the bots' crossfades. */
-  private poseEvaluator: ShotEvaluator | null = null
+  /** Fork (mocap clips): the evaluator's states by time, for the bots' crossfades. */
   private poseStates = new Map<string, EntityState[]>()
   private docScene: DocScene | null = null
   private shot: Shot | null = null
@@ -306,7 +311,9 @@ export class SceneManager {
     // Camera body visual (selectable, draggable in shoot mode)
     this.cameraBody = this.buildCameraBody()
     // Marks + paths live in their own toggleable sub-groups of the overlay.
+    this.marksGroup.add(this.marks.group)
     this.overlay.add(this.marksGroup)
+    this.pathsGroup.add(this.paths.group)
     this.overlay.add(this.pathsGroup)
     this.overlay.add(this.handles.group)
     this.overlay.add(this.cameraBody)
@@ -336,10 +343,19 @@ export class SceneManager {
     canvas.addEventListener('pointermove', this.onPointerMove)
     canvas.addEventListener('wheel', this.onWheel, { passive: false })
     window.addEventListener('keydown', this.onKeyDown)
+    // Fork (speed): a new size, hover (the gizmo's highlight), drags and keys are drawn as they happen.
+    const sized = new ResizeObserver(this.requestDraw)
+    sized.observe(canvas)
+    this.unsubscribers.push(() => sized.disconnect())
+    for (const type of ['pointermove', 'pointerdown', 'pointerup', 'pointercancel', 'wheel', 'keydown', 'keyup'] as const) {
+      window.addEventListener(type, this.requestDraw, { capture: true, passive: true })
+      this.unsubscribers.push(() => window.removeEventListener(type, this.requestDraw, { capture: true }))
+    }
 
     // Store subscriptions: rebuild world on doc/scene/shot change.
     this.unsubscribers.push(
       useStore.subscribe((state, prev) => {
+        this.requestDraw()
         if (
           state.doc !== prev.doc ||
           state.sceneId !== prev.sceneId ||
@@ -446,8 +462,9 @@ export class SceneManager {
     const shot = s.shot()
     this.docScene = docScene
     this.shot = shot
-    this.evaluator = docScene && shot ? new ShotEvaluator(docScene, shot) : null
-    this.poseEvaluator = null
+    this.evaluator = docScene && shot ? evaluatorFor(docScene, shot) : null
+    const take = docScene?.blocking.find((b) => b.id === shot?.blockingTakeId)
+    this.tracked = new Set(take?.tracks.filter((tr) => tr.marks.length > 0).map((tr) => tr.entityId))
     this.poseStates.clear()
 
     // --- diff entities
@@ -460,6 +477,8 @@ export class SceneManager {
     }
     for (const entity of wanted.values()) {
       const existing = this.visuals.get(entity.id)
+      // Fork (speed): untouched by the edit (the store keeps its identity).
+      if (existing?.entity === entity) continue
       // Fork: picking a weapon up or dropping it rebuilds its visual (a held root carries a full rotation).
       const holdChanged = !!existing && !!existing.entity.heldBy !== !!entity.heldBy
       if (!existing || existing.entity.assetId !== entity.assetId || existing.entity.params !== entity.params || holdChanged) {
@@ -479,6 +498,7 @@ export class SceneManager {
     this.syncScans()
     this.applyTime(s.time)
     this.syncSelection()
+    this.requestDraw()
   }
 
   /* ------------------------- 3D scans (splats) -------------------------- */
@@ -656,6 +676,7 @@ export class SceneManager {
       loader.parse(buf, '', (gltf) => {
         if (this.disposed || !this.visuals.has(visual.entity.id)) return
         visual.root.remove(visual.built.group)
+        this.requestDraw()
         gltf.scene.traverse((o) => {
           if (o instanceof THREE.Mesh) {
             o.castShadow = true
@@ -696,31 +717,28 @@ export class SceneManager {
     }
   }
 
-  /** Marks + paths + camera path visuals. */
-  private markObjects: THREE.Object3D[] = []
+  /** Fork (speed): every mark's tape and number, and each lane's path. */
+  private marks = new MarkField()
+  private paths = new LanePaths()
+  /** Fork (speed): what the overlay on screen was built from. */
+  private overlayReads: unknown[] = []
 
   private rebuildOverlay(): void {
-    // This runs on every mutation — dispose or the mark sprites' canvas
-    // textures and path geometries pile up on the GPU all session.
-    // Fork (main-thread): marks share their tape and number (overlay-cache.ts): those stay.
-    for (const o of this.markObjects) {
-      o.parent?.remove(o)
-      o.traverse((child) => {
-        if (child instanceof THREE.Mesh || child instanceof THREE.Line) {
-          if (!isShared(child.geometry)) child.geometry.dispose()
-          const mats = Array.isArray(child.material) ? child.material : [child.material]
-          for (const m of mats) if (!isShared(m)) m.dispose()
-        }
-        if (child instanceof THREE.Sprite && !isShared(child.material)) {
-          child.material.map?.dispose()
-          child.material.dispose()
-        }
-      })
-    }
-    this.markObjects = []
+    // Fork (speed): only when a mark, a path or a lane's colour changed, not on every edit.
+    const lanes = this.docScene?.blocking.find((b) => b.id === this.shot?.blockingTakeId)
+    const colorOf = new Map(this.docScene?.entities.map((e) => [e.id, e.label?.color]))
+    const reads: unknown[] = [this.shot?.id, lanes, this.shot?.camera.marks, ...(lanes?.tracks.map((tr) => colorOf.get(tr.entityId)) ?? [])]
+    if (reads.length === this.overlayReads.length && reads.every((v, i) => Object.is(v, this.overlayReads[i]))) return
+    this.overlayReads = reads
     const scene = this.docScene
     const shot = this.shot
-    if (!scene || !shot || !this.evaluator) return
+    const field: FieldMark[] = []
+    const lanePaths = new Map<string, LanePath>()
+    if (!scene || !shot || !this.evaluator) {
+      this.marks.set(field)
+      this.paths.set([])
+      return
+    }
 
     const take = scene.blocking.find((b) => b.id === shot.blockingTakeId)
     if (take) {
@@ -728,46 +746,18 @@ export class SceneManager {
         const entity = scene.entities.find((e) => e.id === track.entityId)
         const color = entity?.label?.color ?? '#f5a524'
         const sorted = [...track.marks].sort((a, b) => a.time - b.time)
-        sorted.forEach((mark, i) => {
-          const m = sharedMarkMesh(color, i + 1)
-          m.position.set(mark.position.x, mark.position.y + 0.01, mark.position.z)
-          m.userData.markId = mark.id
-          m.userData.entityId = track.entityId
-          this.marksGroup.add(m)
-          this.markObjects.push(m)
-        })
+        sorted.forEach((mark, i) => field.push({ position: { ...mark.position, y: mark.position.y + 0.01 }, color, index: i + 1 }))
+        lanePaths.set(track.entityId, { id: track.entityId, marks: track.marks, color, legs: [] })
       }
     }
     const sortedCam = [...shot.camera.marks].sort((a, b) => a.time - b.time)
-    sortedCam.forEach((mark, i) => {
-      const m = sharedMarkMesh('#7dd3fc', i + 1)
-      m.position.set(mark.position.x, mark.position.y + 0.01, mark.position.z)
-      m.userData.markId = mark.id
-      m.userData.entityId = 'camera'
-      this.marksGroup.add(m)
-      this.markObjects.push(m)
-    })
+    sortedCam.forEach((mark, i) => field.push({ position: { ...mark.position, y: mark.position.y + 0.01 }, color: '#7dd3fc', index: i + 1 }))
+    this.marks.set(field)
 
     // Paths
-    for (const path of this.evaluator.paths()) {
-      const pts = path.points.map((p) => new THREE.Vector3(p.x, p.y + 0.02, p.z))
-      if (pts.length < 2) continue
-      const geo = new THREE.BufferGeometry().setFromPoints(pts)
-      const isCam = path.entityId === 'camera'
-      const line = new THREE.Line(
-        geo,
-        new THREE.LineDashedMaterial({
-          color: isCam ? 0x7dd3fc : new THREE.Color(path.color ?? '#f5a524'),
-          dashSize: 0.15,
-          gapSize: 0.1,
-          transparent: true,
-          opacity: 0.8
-        })
-      )
-      line.computeLineDistances()
-      this.pathsGroup.add(line)
-      this.markObjects.push(line)
-    }
+    lanePaths.set('camera', { id: 'camera', marks: shot.camera.marks, color: '#7dd3fc', legs: [] })
+    for (const path of this.evaluator.paths()) lanePaths.get(path.entityId)?.legs.push(path.points)
+    this.paths.set([...lanePaths.values()])
 
     this.rebuildSelectionDecorations()
     this.applyOverlayToggles()
@@ -2258,13 +2248,13 @@ export class SceneManager {
     return animationInput(visual.entity, es, t, this.entityHasTrack(es.entityId))
   }
 
-  /** Fork (mocap clips): a bot's extra inputs; earlier times come from a camera-less evaluator (pure in t). */
+  /** Fork (mocap clips): a bot's extra inputs; earlier times come from the evaluator (pure in t). */
   private botAnimInput(visual: EntityVisual, es: EntityState, input: AnimInput): void {
     if (!this.docScene || !this.shot) return
     const scene = this.docScene
     const shot = this.shot
-    this.poseEvaluator ??= new ShotEvaluator(scene, { ...shot, camera: { ...shot.camera, marks: [], trackEntityId: undefined } })
-    const ev = this.poseEvaluator
+    const ev = this.evaluator
+    if (!ev) return
     input.time += ev.performanceStart
     const bounded = (t: number) => Math.min(Math.max(0, t), shot.duration + ev.performanceStart)
     const statesAt = (time: number): EntityState[] => {
@@ -2303,7 +2293,7 @@ export class SceneManager {
     }
     // Fork (chase-feet): the plant lock's earlier states (mocap/scene.ts), its grid kept per document (the evaluator).
     const stateAt = (t: number): EntityState | null => statesAt(bounded(t)).find((x) => x.entityId === es.entityId) ?? null
-    botInput(visual.entity, es, input, { inputAt, stateAt, memo: ev, fights: scene.fights, held, weapons })
+    botInput(visual.entity, es, input, { inputAt, stateAt, memo: ev.plantMemo(es.entityId, 'view'), fights: scene.fights, held, weapons })
   }
 
   private isHeldWeapon(obj: THREE.Object3D): boolean {
@@ -2313,8 +2303,18 @@ export class SceneManager {
   }
 
   private entityHasTrack(entityId: string): boolean {
-    const take = this.docScene?.blocking.find((b) => b.id === this.shot?.blockingTakeId)
-    return !!take?.tracks.some((tr) => tr.entityId === entityId && tr.marks.length > 0)
+    return this.tracked.has(entityId)
+  }
+  /** Fork (speed): the entities with marks in the shot's take. */
+  private tracked = new Set<string>()
+
+  /** Fork (speed): frames still to draw. Two after a change: the selection box follows its object a frame behind. */
+  private framesDue = 2
+  private lastDrawAt = 0
+
+  /** Fork (speed): the view changed; draw it. */
+  private requestDraw = (): void => {
+    this.framesDue = 2
   }
 
   private loop = (): void => {
@@ -2325,9 +2325,22 @@ export class SceneManager {
     this.lastFrameAt = now
     // While exporting, the export loop owns scene state; rendering the live
     // view concurrently would perturb it mid-frame.
-    if (this.suspendLive) return
+    if (this.suspendLive) return this.requestDraw()
 
     const s = this.currentState()
+    // Fork (speed): a paused view nobody touches is already on the screen: it is
+    // drawn again only when something changed (the store, the pointer or a key
+    // over it, its size, the camera still gliding), and once a second in case
+    // something else did (a model or texture that landed). Splats sort in the
+    // background, so a scene with scans keeps drawing.
+    this.nav.step(dt)
+    const gliding = this.controls.update()
+    const busy = s.playing || s.recording || gliding || this.transform.dragging || !!this.viewHelper?.animating || this.scanVisuals.size > 0
+    if (busy) this.requestDraw()
+    if (this.framesDue <= 0 && now - this.lastDrawAt < IDLE_REDRAW_MS) return
+    this.framesDue--
+    this.lastDrawAt = now
+
     if (s.playing && this.shot) {
       // Fork (sound): with sound playing, the playhead is the audio clock (held back by the output latency), so picture and sound can't drift.
       const heard = getSoundPlayer()?.position()
@@ -2336,8 +2349,6 @@ export class SceneManager {
       s.setTime(t)
     }
     this.applyTime(s.time)
-    this.nav.step(dt)
-    this.controls.update()
     if (this.viewHelper?.animating) this.viewHelper.update(dt)
 
     // Live recording. Playback-synced recordings sample against the shot
@@ -2481,7 +2492,10 @@ export class SceneManager {
         this.renderer.setScissorTest(true)
         this.renderer.setScissor(px, py, pw, ph)
         this.renderer.setViewport(px, py, pw, ph)
+        // Fork (speed): the shadows of this frame are drawn already (they don't depend on the camera).
+        this.renderer.shadowMap.autoUpdate = false
         this.renderer.render(this.scene, this.shotCam)
+        this.renderer.shadowMap.autoUpdate = true
         this.renderer.setScissorTest(false)
 
         for (const t of this.tintedMaterials) {
@@ -2689,7 +2703,7 @@ export class SceneManager {
     // Fit an ortho camera around everything interesting.
     const box = new THREE.Box3()
     for (const v of this.visuals.values()) box.expandByObject(v.root)
-    for (const m of this.markObjects) box.expandByObject(m)
+    for (const m of [...this.marks.bounded, this.paths.group]) box.expandByObject(m)
     if (box.isEmpty()) box.set(new THREE.Vector3(-5, 0, -5), new THREE.Vector3(5, 2, 5))
     const center = box.getCenter(new THREE.Vector3())
     const size = box.getSize(new THREE.Vector3())
