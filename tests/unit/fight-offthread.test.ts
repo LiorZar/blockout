@@ -249,7 +249,7 @@ describe('reads that solve fights, off the main thread', { timeout: 60_000 }, ()
   it("MCP set_shot re-solves the shot's bot fight in the worker; get_fight then reads it back", async () => {
     let invoke: ((id: string, action: string, params: unknown) => void) | null = null
     const answers = new Map<string, (r: { ok: boolean; data?: unknown; error?: string }) => void>()
-    vi.stubGlobal('window', { blockout: { onControlInvoke: (cb: typeof invoke) => ((invoke = cb), () => undefined), controlResult: (id: string, r: { ok: boolean }) => answers.get(id)?.(r) } })
+    vi.stubGlobal('window', { blockout: { onControlCancel: () => () => undefined, onControlInvoke: (cb: typeof invoke) => ((invoke = cb), () => undefined), controlResult: (id: string, r: { ok: boolean }) => answers.get(id)?.(r) } })
     const { registerControlHandler } = await import('@renderer/control/handler')
     const off = registerControlHandler()
     const rpc = (action: string, params: Record<string, unknown>): Promise<{ ok: boolean; data?: unknown; error?: string }> =>

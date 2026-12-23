@@ -390,7 +390,8 @@ test.describe('export tools', () => {
     const pkg = res.data!.packagePath
     expect(pkg.startsWith(smokeDir)).toBe(true)
     expect(existsSync(join(pkg, `${shotName}_reference.mp4`))).toBe(true)
-    expect(existsSync(join(pkg, `${shotName}_depth.mp4`))).toBe(true)
+    // The default target is H3 Max, which takes no depth video.
+    expect(existsSync(join(pkg, `${shotName}_depth.mp4`))).toBe(false)
     expect(existsSync(join(pkg, 'prompt.txt'))).toBe(true)
     expect(res.data!.relativePath.startsWith('exports/')).toBe(true)
     expect(res.data!.relativePath).not.toContain('\\')
@@ -411,7 +412,7 @@ test.describe('export tools', () => {
     ])
     expect(both.filter((r) => r.ok).length).toBe(1)
     const refused = both.find((r) => !r.ok)
-    expect(refused?.error).toContain('An export is already running.')
+    expect(refused?.error).toContain('An export is already running')
     // The app stays usable afterwards.
     expect((await rpc('get_state')).ok).toBe(true)
   })
@@ -441,9 +442,9 @@ test.describe('export tools', () => {
     expect(first.ok && second.ok).toBe(true)
     expect(second.data!.path).not.toBe(first.data!.path)
     expect(existsSync(first.data!.path) && existsSync(second.data!.path)).toBe(true)
-    // Same second: the repeat gets a -2 suffix rather than the first frame's name.
+    // Same second: the repeat gets a -2 (or later) suffix rather than the first frame's name.
     const stem = (p: string): string => basename(p).replace(/^(.*_\d{4}-\d{2}-\d{2}-\d{2}-\d{2}-\d{2})(-\d+)?\.png$/, '$1')
-    if (stem(first.data!.path) === stem(second.data!.path)) expect(basename(second.data!.path)).toMatch(/-2\.png$/)
+    if (stem(first.data!.path) === stem(second.data!.path)) expect(basename(second.data!.path)).toMatch(/-\d+\.png$/)
   })
 
   test('edits during a running export_shot are refused, reads still work', async () => {
@@ -459,9 +460,9 @@ test.describe('export tools', () => {
     expect(await evalStore<boolean>('(s) => s.exportProgress.running')).toBe(true)
     expect((await exporting).ok).toBe(true)
     expect(lighting.ok).toBe(false)
-    expect(lighting.error).toBe('An export is already running.')
+    expect(lighting.error).toMatch(/^An export is already running: export_shot \(\d+\/\d+ frames\)/)
     expect(placed.ok).toBe(false)
-    expect(placed.error).toBe('An export is already running.')
+    expect(placed.error).toContain('An export is already running')
     expect(read.ok).toBe(true)
     const after = (await rpc<{ scene: { lighting: string; entities: unknown[] } }>('get_state')).data!.scene
     expect(after.lighting).toBe(before.lighting)

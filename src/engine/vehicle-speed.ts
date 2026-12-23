@@ -57,7 +57,7 @@ export const RIG_TOP_SPEED: Record<RigId, number> = {
 }
 
 /** The acceleration window: half a second, centred. */
-const HALF_WINDOW = 0.25
+export const HALF_WINDOW = 0.25
 /** Samples a second. */
 const RATE = 48
 

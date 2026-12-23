@@ -24,8 +24,8 @@ import { exportStamp } from './stamp'
 import { mocapReady } from '../mocap/library'
 import { offThread } from '../fight-offthread'
 
-/** 'auto' = the profile's native size; 720p/1080p pin the SHORT edge. */
-export type ExportResolution = 'auto' | '720p' | '1080p'
+/** 'auto' = the profile's native size; 480p/720p/1080p pin the SHORT edge. */
+export type ExportResolution = 'auto' | '480p' | '720p' | '1080p'
 
 export interface ExportOptions {
   profileId: string
@@ -57,9 +57,8 @@ export function exportDims(
 } {
   const ratio = ASPECT_RATIOS[aspect]
   if (resolution !== 'auto') {
-    // Pin the short edge (720p → 1280×720 at 16:9, 720×1280 at 9:16) —
-    // Seedance only accepts 720p reference files.
-    const short = resolution === '720p' ? 720 : 1080
+    // Pin the short edge (480p → 854×480, 720p → 1280×720, 1080p → 1920×1080 at 16:9).
+    const short = resolution === '480p' ? 480 : resolution === '720p' ? 720 : 1080
     if (ratio >= 1) return { width: evenDim(short * ratio), height: short }
     return { width: short, height: evenDim(short / ratio) }
   }
@@ -111,16 +110,18 @@ async function canvasPng(canvas: HTMLCanvasElement): Promise<ArrayBuffer> {
   return blob.arrayBuffer()
 }
 
-/** Wait for an ffmpeg job to close; resolves with exit code. */
-function waitForClose(jobId: string): Promise<{ code: number; log: string }> {
-  return new Promise((resolve) => {
-    const off = window.blockout.onExportClosed((id, code, log) => {
+/** Wait for an ffmpeg job to close; returns a cancel handle so callers never leak IPC listeners on error. */
+function waitForClose(jobId: string): { promise: Promise<{ code: number; log: string }>; cancel: () => void } {
+  let off: () => void = () => {}
+  const promise = new Promise<{ code: number; log: string }>((resolve) => {
+    off = window.blockout.onExportClosed((id, code, log) => {
       if (id === jobId) {
         off()
         resolve({ code, log })
       }
     })
   })
+  return { promise, cancel: () => off() }
 }
 
 async function renderPassToMp4(
@@ -143,38 +144,50 @@ async function renderPassToMp4(
   // Subscribe before spawning so an immediate ENOENT/encoder failure cannot
   // race past the renderer and leave the export waiting forever.
   const closed = waitForClose(jobId)
-  await window.blockout.exportBegin(jobId, outPath, {
-    fps: shot.fps,
-    width,
-    height,
-    framesExpected: totalFrames,
-    // Fork: the profile's file-size cap as a bitrate ceiling (profile-limits.ts).
-    ...(maxKbps ? { maxKbps } : {})
-  })
-  const gl = renderer.getContext()
-  const pixels = new Uint8Array(width * height * 4)
-  // Depth normalization range is fixed across the whole shot so the
-  // gradient doesn't pump as subjects approach the camera.
-  const depthRange = pass === 'depth' ? manager.computeShotDepthRange(shot.duration) : undefined
-  for (let i = 0; i < totalFrames; i++) {
-    if (isCancelled()) {
-      await window.blockout.exportCancel(jobId)
-      return { ok: false, error: 'cancelled' }
+  let began = false
+  try {
+    await window.blockout.exportBegin(jobId, outPath, {
+      fps: shot.fps,
+      width,
+      height,
+      framesExpected: totalFrames,
+      // Fork: the profile's file-size cap as a bitrate ceiling (profile-limits.ts).
+      ...(maxKbps ? { maxKbps } : {})
+    })
+    began = true
+    const gl = renderer.getContext()
+    const pixels = new Uint8Array(width * height * 4)
+    // Depth normalization range is fixed across the whole shot so the
+    // gradient doesn't pump as subjects approach the camera.
+    const depthRange = pass === 'depth' ? manager.computeShotDepthRange(shot.duration) : undefined
+    for (let i = 0; i < totalFrames; i++) {
+      if (isCancelled()) {
+        await window.blockout.exportCancel(jobId)
+        return { ok: false, error: 'cancelled' }
+      }
+      const t = i / shot.fps
+      manager.renderFrameAt(renderer, t, width, height, pass, { showLabels, depthRange })
+      // Raw RGBA straight from the framebuffer — deterministic bytes, no
+      // canvas PNG encode in the hot loop. ffmpeg vflips (GL is bottom-up).
+      gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, pixels)
+      await window.blockout.exportFrame(jobId, pixels.slice().buffer)
+      progress(i + 1)
+      // Yield so the progress UI paints.
+      if (i % 4 === 0) await new Promise((r) => setTimeout(r, 0))
     }
-    const t = i / shot.fps
-    manager.renderFrameAt(renderer, t, width, height, pass, { showLabels, depthRange })
-    // Raw RGBA straight from the framebuffer — deterministic bytes, no
-    // canvas PNG encode in the hot loop. ffmpeg vflips (GL is bottom-up).
-    gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, pixels)
-    await window.blockout.exportFrame(jobId, pixels.slice().buffer)
-    progress(i + 1)
-    // Yield so the progress UI paints.
-    if (i % 4 === 0) await new Promise((r) => setTimeout(r, 0))
+    await window.blockout.exportEnd(jobId)
+    const { code, log } = await closed.promise
+    if (code !== 0) return { ok: false, error: `ffmpeg exited ${code}: ${log.slice(-500)}` }
+    return { ok: true }
+  } catch (err) {
+    // Fork: always kill ffmpeg and release IPC close listener if begin/frame throws mid-stream.
+    if (began) {
+      await window.blockout.exportCancel(jobId).catch(() => {})
+    }
+    return { ok: false, error: err instanceof Error ? err.message : String(err) }
+  } finally {
+    closed.cancel()
   }
-  await window.blockout.exportEnd(jobId)
-  const { code, log } = await closed
-  if (code !== 0) return { ok: false, error: `ffmpeg exited ${code}: ${log.slice(-500)}` }
-  return { ok: true }
 }
 
 function buildMetadata(scene: Scene, shot: Shot, profile: GeneratorProfile): string {
@@ -272,6 +285,10 @@ export function renderRawForTest(t: number, width = 320, height = 180, doubleRen
 }
 
 export async function exportShot(opts: ExportOptions): Promise<ExportResult> {
+  return exportShotInternal(opts, false)
+}
+
+async function exportShotInternal(opts: ExportOptions, keepLock: boolean): Promise<ExportResult> {
   await mocapReady() // fork: mocap bots render as themselves, never as placeholders
   const s = useStore.getState()
   const doc = s.doc
@@ -289,8 +306,12 @@ export async function exportShot(opts: ExportOptions): Promise<ExportResult> {
           : 'viewport not ready'
     return { ok: false, error: `Cannot export: ${missing}.` }
   }
-  if (useStore.getState().exportProgress.running) {
-    return { ok: false, error: 'An export is already running.' }
+  const currentProgress = useStore.getState().exportProgress
+  if (!keepLock && currentProgress.running) {
+    const progress = currentProgress.totalFrames > 0
+      ? ` (${currentProgress.frame}/${currentProgress.totalFrames} frames)`
+      : ''
+    return { ok: false, error: `An export is already running: ${currentProgress.label || 'export'}${progress}.` }
   }
   const profile = getProfile(opts.profileId)
   const { width, height } = exportDims(profile, shot.aspect, opts.resolution ?? 'auto')
@@ -309,7 +330,7 @@ export async function exportShot(opts: ExportOptions): Promise<ExportResult> {
     label: `Exporting ${shot.name}…`,
     frame: 0,
     totalFrames,
-    cancelRequested: false,
+    cancelRequested: keepLock ? useStore.getState().exportProgress.cancelRequested : false,
     error: undefined
   })
   const isCancelled = (): boolean => useStore.getState().exportProgress.cancelRequested
@@ -334,7 +355,7 @@ export async function exportShot(opts: ExportOptions): Promise<ExportResult> {
         encoderMaxKbps(profile, shot.duration)
       )
       if (!result.ok) {
-        s.setExportProgress({ running: false, error: result.error })
+        s.setExportProgress({ running: keepLock, error: result.error })
         return { ok: false, error: result.error }
       }
       done += exportFrameCount(shot)
@@ -354,7 +375,10 @@ export async function exportShot(opts: ExportOptions): Promise<ExportResult> {
         .map((m, i) => ({ name: `mark-${i + 1}`, t: m.time }))
     ]
     for (const { name, t } of stillTimes) {
-      if (isCancelled()) break
+      if (isCancelled()) {
+        s.setExportProgress({ running: keepLock, lastPackagePath: undefined, error: 'cancelled' })
+        return { ok: false, error: 'cancelled' }
+      }
       manager.renderFrameAt(renderer, t, width, height, 'clean', { showLabels: stillLabels })
       const png = await canvasPng(canvas)
       await window.blockout.exportWriteFile(
@@ -363,12 +387,22 @@ export async function exportShot(opts: ExportOptions): Promise<ExportResult> {
       )
     }
 
+    if (isCancelled()) {
+      s.setExportProgress({ running: keepLock, lastPackagePath: undefined, error: 'cancelled' })
+      return { ok: false, error: 'cancelled' }
+    }
+
     // --- Top-down blocking diagram
     manager.renderTopDown(renderer, 1600, 1600)
     await window.blockout.exportWriteFile(
       `${pkg}/stills/${sanitize(shot.name)}_topdown.png`,
       await canvasPng(canvas)
     )
+
+    if (isCancelled()) {
+      s.setExportProgress({ running: keepLock, lastPackagePath: undefined, error: 'cancelled' })
+      return { ok: false, error: 'cancelled' }
+    }
 
     // --- Prompt, metadata, ComfyUI workflow
     // Fork (fight-speed): the prompt's fights solve in the fight worker (a bot fight takes seconds).
@@ -403,7 +437,7 @@ export async function exportShot(opts: ExportOptions): Promise<ExportResult> {
 
     const cancelled = isCancelled()
     s.setExportProgress({
-      running: false,
+      running: keepLock,
       lastPackagePath: cancelled ? undefined : pkg,
       error: cancelled ? 'cancelled' : undefined
     })
@@ -411,7 +445,7 @@ export async function exportShot(opts: ExportOptions): Promise<ExportResult> {
     return { ok: true, packagePath: pkg }
   } catch (e) {
     const error = e instanceof Error ? e.message : String(e)
-    s.setExportProgress({ running: false, error })
+    s.setExportProgress({ running: keepLock, error })
     return { ok: false, error }
   } finally {
     manager.suspendLive = false
@@ -467,6 +501,12 @@ export async function exportAnimatic(
   const scene = s.scene()
   const folder = s.projectFolder
   if (!scene || !folder) return { ok: false, error: 'No scene.' }
+  if (s.exportProgress.running) {
+    const progress = s.exportProgress.totalFrames > 0
+      ? ` (${s.exportProgress.frame}/${s.exportProgress.totalFrames} frames)`
+      : ''
+    return { ok: false, error: `An export is already running: ${s.exportProgress.label || 'export'}${progress}.` }
+  }
   // Stream-copy concat requires uniform codec parameters — mixed aspects or
   // frame rates would produce a file most players choke on.
   const formats = new Set(scene.shots.map((sh) => `${sh.aspect}@${sh.fps}`))
@@ -478,32 +518,69 @@ export async function exportAnimatic(
   }
   const originalShot = s.shotId
 
-  const clips: string[] = []
-  for (const shot of scene.shots) {
-    s.selectShot(shot.id)
-    // Give the SceneManager a tick to rebuild for the new shot.
-    await new Promise((r) => setTimeout(r, 50))
-    const res = await exportShot({
-      profileId,
-      passes: { clean: true, depth: false, normal: false },
-      labels: 'off',
-      resolution
-    })
-    if (!res.ok || !res.packagePath) {
-      if (originalShot) s.selectShot(originalShot)
-      return { ok: false, error: res.error ?? 'shot export failed' }
-    }
-    clips.push(`${res.packagePath}/${sanitize(shot.name)}_reference.mp4`)
-  }
-  if (originalShot) s.selectShot(originalShot)
+  // Fork: keep one outer running lock across all shot switches and the final concat.
+  s.setExportProgress({
+    running: true,
+    label: 'Exporting animatic…',
+    frame: 0,
+    totalFrames: scene.shots.length,
+    cancelRequested: false,
+    error: undefined
+  })
+  const isCancelled = (): boolean => useStore.getState().exportProgress.cancelRequested
 
-  // Fork: timestamped like export_shot, so a re-export never overwrites the last animatic.
-  const stamp = exportStamp()
-  const out = freshPath(`${folder}/exports/${sanitize(scene.name)}/animatic-${stamp}`, '.mp4')
-  const concat = await window.blockout.exportConcat(out, clips)
-  if (!concat.ok) return { ok: false, error: concat.error }
-  s.setExportProgress({ running: false, lastPackagePath: out })
-  return { ok: true, packagePath: out }
+  try {
+    const clips: string[] = []
+    for (const shot of scene.shots) {
+      if (isCancelled()) {
+        s.setExportProgress({ running: false, error: 'cancelled' })
+        return { ok: false, error: 'cancelled' }
+      }
+      s.selectShot(shot.id)
+      // Give the SceneManager a tick to rebuild for the new shot.
+      await new Promise((r) => setTimeout(r, 50))
+      if (isCancelled()) {
+        s.setExportProgress({ running: false, error: 'cancelled' })
+        return { ok: false, error: 'cancelled' }
+      }
+      const res = await exportShotInternal(
+        {
+          profileId,
+          passes: { clean: true, depth: false, normal: false },
+          labels: 'off',
+          resolution
+        },
+        true
+      )
+      if (!res.ok || !res.packagePath) {
+        const error = res.error ?? 'shot export failed'
+        s.setExportProgress({ running: false, error })
+        return { ok: false, error }
+      }
+      clips.push(`${res.packagePath}/${sanitize(shot.name)}_reference.mp4`)
+    }
+
+    // Fork: timestamped like export_shot, so a re-export never overwrites the last animatic.
+    const stamp = exportStamp()
+    const out = freshPath(`${folder}/exports/${sanitize(scene.name)}/animatic-${stamp}`, '.mp4')
+    s.setExportProgress({ label: 'Stitching animatic…' })
+    const concat = await window.blockout.exportConcat(out, clips)
+    if (!concat.ok) {
+      s.setExportProgress({ running: false, error: concat.error })
+      return { ok: false, error: concat.error }
+    }
+    s.setExportProgress({ running: false, lastPackagePath: out, error: undefined })
+    return { ok: true, packagePath: out }
+  } catch (e) {
+    const error = e instanceof Error ? e.message : String(e)
+    s.setExportProgress({ running: false, error })
+    return { ok: false, error }
+  } finally {
+    if (originalShot) s.selectShot(originalShot)
+    if (useStore.getState().exportProgress.running) {
+      s.setExportProgress({ running: false })
+    }
+  }
 }
 
 /** Contact sheet: first frame of every shot in a grid PNG. */

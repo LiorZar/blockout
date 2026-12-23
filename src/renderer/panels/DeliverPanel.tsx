@@ -5,6 +5,7 @@
  */
 
 import { useMemo, useState } from 'react'
+import { shotIn } from '@engine/shots' // fork: drafts too
 import { useStore } from '../store'
 import { BUILTIN_PROFILES, getProfile } from '@engine/profiles'
 import { generatePrompt } from '@engine/prompt'
@@ -30,10 +31,17 @@ export function DeliverPanel(): JSX.Element {
   const mutate = useStore((s) => s.mutate)
 
   const scene = doc?.scenes.find((s) => s.id === sceneId)
-  const shot = scene?.shots.find((s) => s.id === shotId)
+  const shot = shotIn(scene, shotId)
 
-  const [profileId, setProfileId] = useState(doc?.settings.defaultProfileId ?? 'seedance-2')
-  const [passes, setPasses] = useState({ clean: true, depth: true, normal: false })
+  // Fork: default target is H3 Max (existing projects keep their saved defaultProfileId);
+  // depth pass starts on only for profiles that consume a depth video.
+  const initialProfileId = doc?.settings.defaultProfileId ?? 'minimax-h3-max'
+  const [profileId, setProfileId] = useState(initialProfileId)
+  const [passes, setPasses] = useState(() => ({
+    clean: true,
+    depth: getProfile(initialProfileId).refModes.includes('depthVideo'),
+    normal: false
+  }))
   const [labels, setLabels] = useState<'on' | 'stillsOnly' | 'off'>('stillsOnly')
   const [resolution, setResolution] = useState<ExportResolution>('auto')
 
@@ -80,9 +88,11 @@ export function DeliverPanel(): JSX.Element {
         <select
           value={profileId}
           onChange={(e) => {
-            setProfileId(e.target.value)
+            const nextId = e.target.value
+            setProfileId(nextId)
+            setPasses((p) => ({ ...p, depth: getProfile(nextId).refModes.includes('depthVideo') }))
             mutate('default profile', (doc) => {
-              doc.settings.defaultProfileId = e.target.value
+              doc.settings.defaultProfileId = nextId
             })
           }}
         >
@@ -137,9 +147,16 @@ export function DeliverPanel(): JSX.Element {
             Auto
           </button>
           <button
+            className={resolution === '480p' ? 'active' : ''}
+            onClick={() => setResolution('480p')}
+            title="480p — what LTX 2.3 Render to Real accepts for clips up to 15 s. Applies to videos, stills, and animatics."
+          >
+            480p
+          </button>
+          <button
             className={resolution === '720p' ? 'active' : ''}
             onClick={() => setResolution('720p')}
-            title="720p — what Seedance accepts for reference files. Applies to videos, stills, and animatics."
+            title="720p — applies to videos, stills, and animatics."
           >
             720p
           </button>

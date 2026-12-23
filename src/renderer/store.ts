@@ -22,6 +22,9 @@ import {
 } from '@engine/schema'
 import { assetSpec } from '@engine/assets'
 import { newId } from '@engine/ids'
+import { shotIn } from '@engine/shots' // fork: drafts too
+import { clampShift, copyMarks, markLanes, pasteMarks, shiftMarks, type MarkClip } from '@engine/marks' // fork (editing)
+import { evaluatorFor } from './evaluator-cache' // fork (speed)
 import { shareUnchanged } from '@engine/share' // fork (speed)
 import { generateSequence, choreographMotion, carChaseRoad } from '@engine/sequences'
 import { OPEN_ROAD, onRoad, roadLength, type RoadPlace } from '@engine/road-kit' // fork (street-kit)
@@ -111,6 +114,8 @@ interface BlockoutState {
   showMarks: boolean
   /** Path ribbons + chevrons + time labels visible in the editor (HUD "Paths" eye). */
   showPaths: boolean
+  /** Fork (editing): the free view cuts closed rooms open (viewport/cutaway.ts). */
+  showInside: boolean
   /** The "Set your marks" blocking-coach walkthrough overlay. */
   coachOpen: boolean
   /** True while performing a live camera-move recording. */
@@ -131,7 +136,8 @@ interface BlockoutState {
   /* --- lifecycle --- */
   newProject(folder: string, name: string): void
   loadFromJson(folder: string, json: string): boolean
-  markSaved(): void
+  /** Fork: with the document that was written, an edit made meanwhile stays unsaved. */
+  markSaved(saved?: ProjectDoc): void
 
   /* --- navigation --- */
   setMode(mode: Mode): void
@@ -150,6 +156,13 @@ interface BlockoutState {
   selectAllMarksInLane(entityId: string | 'camera'): void
   /** Select every mark on every lane of the current shot. */
   selectAllMarks(): void
+  /** Fork (editing): select these marks of the open shot, whatever lanes they are in (none: clear). */
+  selectMarks(markIds: string[]): void
+  /** Fork (editing): move marks in time together, held inside the shot (one undo step). */
+  moveMarks(markIds: string[], dt: number): void
+  /** Fork (editing): lift the selected marks, and put them down again at the playhead: in their lanes, or one performer's in the selected performer's. */
+  copySelectedMarks(): boolean
+  pasteCopiedMarks(): void
   /** Delete the marks in the current mark/marks selection. */
   deleteSelectedMarks(): void
   /** Fork (Lior's test): a mark's curve handle in the current shot (null: automatic again); a drag is one undo step. */
@@ -157,6 +170,7 @@ interface BlockoutState {
   setHelpOpen(open: boolean): void
   setShowMarks(on: boolean): void
   setShowPaths(on: boolean): void
+  setShowInside(on: boolean): void
   setCoachOpen(open: boolean): void
 
   /* --- playback --- */
@@ -175,6 +189,8 @@ interface BlockoutState {
 
   /* --- high-level operations --- */
   addEntity(assetId: string, position: V3): string
+  /** Fork: copies of entities beside them, selected, in one undo step. */
+  duplicateEntities(ids: string[], offset: { x: number; z: number }): string[]
   addSceneAfter(): void
   addShotToScene(sceneId: string): void
   dropActorMark(entityId: string, position: V3): void
@@ -313,6 +329,9 @@ interface BlockoutState {
 }
 
 const MAX_UNDO = 100
+
+/** Fork (editing): the marks copied last (they outlive the shot and scene they came from). */
+let copiedMarks: MarkClip | null = null
 
 /** Coalesce rapid same-label mutations (slider swipes) into one undo step. */
 let lastMutateLabel = ''
@@ -807,6 +826,7 @@ export const useStore = create<BlockoutState>((set, get) => ({
   helpOpen: false,
   showMarks: true,
   showPaths: true,
+  showInside: true,
   coachOpen: false,
   playing: false,
   time: 0,
@@ -860,7 +880,7 @@ export const useStore = create<BlockoutState>((set, get) => ({
     return true
   },
 
-  markSaved: () => set({ dirty: false }),
+  markSaved: (saved) => set({ dirty: !!saved && get().doc !== saved }),
 
   setMode(mode) {
     // Mode switches remount the viewport and scene/shot switches rebuild the
@@ -932,6 +952,61 @@ export const useStore = create<BlockoutState>((set, get) => ({
     set({ selection: { kind: 'marks', entityId: '*', markIds: all } })
   },
 
+  selectMarks(markIds) {
+    const ids = new Set(markIds)
+    const picked = markLanes(get().scene(), get().shotId)
+      .map((lane) => ({ id: lane.id, ids: lane.marks.filter((m) => ids.has(m.id)).map((m) => m.id) }))
+      .filter((lane) => lane.ids.length > 0)
+    const all = picked.flatMap((lane) => lane.ids)
+    set({
+      selection:
+        all.length === 0
+          ? null
+          : all.length === 1
+            ? { kind: 'mark', entityId: picked[0]!.id, markId: all[0]! }
+            : { kind: 'marks', entityId: picked.length === 1 ? picked[0]!.id : '*', markIds: all }
+    })
+  },
+
+  moveMarks(markIds, dt) {
+    const { sceneId, shotId } = get()
+    const ids = new Set(markIds)
+    get().mutate(markIds.length > 1 ? `move ${markIds.length} marks` : 'move mark', (doc) => {
+      const scene = doc.scenes.find((s) => s.id === sceneId)
+      const lanes = markLanes(scene, shotId)
+      const marks = lanes.flatMap((lane) => lane.marks.filter((m) => ids.has(m.id)))
+      shiftMarks(lanes, ids, clampShift(marks, dt, shotIn(scene, shotId)?.duration ?? 0))
+    })
+  },
+
+  copySelectedMarks() {
+    const sel = get().selection
+    if (sel?.kind !== 'mark' && sel?.kind !== 'marks') return false
+    const ids = sel.kind === 'mark' ? [sel.markId] : sel.markIds
+    copiedMarks = copyMarks(markLanes(get().scene(), get().shotId), new Set(ids))
+    if (!copiedMarks) return false
+    get().toast(`Copied ${ids.length} mark${ids.length > 1 ? 's' : ''}. Paste puts ${ids.length > 1 ? 'them' : 'it'} at the playhead.`, 'info')
+    return true
+  },
+
+  pasteCopiedMarks() {
+    const { sceneId, shotId, time, selection } = get()
+    const scene = get().scene()
+    const shot = get().shot()
+    if (!copiedMarks || !scene || !shot || !shotId) return
+    const clip = copiedMarks
+    // One performer's marks go to the performer selected now, from where that one stands at the playhead.
+    const other = selection?.kind === 'entity' && clip.lanes.length === 1 && clip.lanes[0]!.id !== selection.entityId ? selection.entityId : undefined
+    const spot = other ? evaluatorFor(scene, shot).evaluate(time).entities.find((e) => e.entityId === other)?.position : undefined
+    let done = { ids: [] as string[], left: 0 }
+    get().mutate('paste marks', (doc) => {
+      const to = doc.scenes.find((s) => s.id === sceneId)
+      if (to) done = pasteMarks(to, shotId, clip, time, other && spot ? { entityId: other, position: spot } : undefined)
+    }, { coalesce: false })
+    if (done.ids.length > 0) get().selectMarks(done.ids)
+    if (done.left > 0) get().toast(`${done.left} of the copied marks would land past the end of the shot (or their performer is gone): left out.`, 'info')
+  },
+
   deleteSelectedMarks() {
     const sel = get().selection
     if (!sel || (sel.kind !== 'mark' && sel.kind !== 'marks')) return
@@ -959,7 +1034,7 @@ export const useStore = create<BlockoutState>((set, get) => ({
     const { sceneId, shotId } = get()
     get().mutate(handle ? 'curve handle' : 'automatic curve', (doc) => {
       const scene = doc.scenes.find((sc) => sc.id === sceneId)
-      const shot = scene?.shots.find((sh) => sh.id === shotId)
+      const shot = shotIn(scene, shotId)
       const take = scene?.blocking.find((b) => b.id === shot?.blockingTakeId)
       const m = [...(shot?.camera.marks ?? []), ...(take?.tracks.flatMap((t) => t.marks) ?? [])].find((x) => x.id === markId)
       if (!m) return
@@ -970,6 +1045,7 @@ export const useStore = create<BlockoutState>((set, get) => ({
   setHelpOpen: (helpOpen) => set({ helpOpen }),
   setShowMarks: (showMarks) => set({ showMarks }),
   setShowPaths: (showPaths) => set({ showPaths }),
+  setShowInside: (showInside) => set({ showInside }),
   setCoachOpen: (coachOpen) => set({ coachOpen }),
 
   setPlaying(playing) {
@@ -1069,6 +1145,36 @@ export const useStore = create<BlockoutState>((set, get) => ({
     )
   },
 
+  duplicateEntities(ids, offset) {
+    const sceneId = get().sceneId
+    const copies: string[] = []
+    get().mutate('duplicate', (doc) => {
+      const scene = doc.scenes.find((s) => s.id === sceneId)
+      if (!scene) return
+      for (const id of ids) {
+        const from = scene.entities.find((e) => e.id === id)
+        if (!from) continue
+        const copy = structuredClone(from)
+        copy.id = newId('ent')
+        copy.transform.position = { ...from.transform.position, x: from.transform.position.x + offset.x, z: from.transform.position.z + offset.z }
+        // The copy stands by itself: not in the hand, on the vehicle or in the drama the original belongs to.
+        delete copy.heldBy
+        delete copy.holds
+        delete copy.attachedTo
+        delete copy.attachedLocal
+        delete copy.dramaOwner
+        const base = assetSpec(from.assetId).name
+        copy.name = `${base} ${scene.entities.filter((e) => e.assetId === from.assetId).length + 1}`
+        if (from.label?.text) copy.label = { text: `${from.label.text} 2`, color: nextLabelColor(scene.entities.flatMap((e) => e.label?.color ?? [])) }
+        scene.entities.push(copy)
+        copies.push(copy.id)
+      }
+    })
+    if (copies.length === 1) set({ selection: { kind: 'entity', entityId: copies[0]! } })
+    else if (copies.length > 1) set({ selection: { kind: 'entities', entityIds: copies } })
+    return copies
+  },
+
   addEntity(assetId, position) {
     const spec = assetSpec(assetId)
     const sceneId = get().sceneId
@@ -1112,7 +1218,7 @@ export const useStore = create<BlockoutState>((set, get) => ({
     const { sceneId, shotId, time } = get()
     get().mutate('drop mark', (doc) => {
       const scene = doc.scenes.find((s) => s.id === sceneId)
-      const shot = scene?.shots.find((s) => s.id === shotId)
+      const shot = shotIn(scene, shotId)
       if (!scene || !shot) return
       const take = scene.blocking.find((b) => b.id === shot.blockingTakeId)
       if (!take) return
@@ -1134,7 +1240,7 @@ export const useStore = create<BlockoutState>((set, get) => ({
     const { sceneId, shotId, time } = get()
     get().mutate('drop camera mark', (doc) => {
       const scene = doc.scenes.find((s) => s.id === sceneId)
-      const shot = scene?.shots.find((s) => s.id === shotId)
+      const shot = shotIn(scene, shotId)
       if (!shot) return
       const marks = shot.camera.marks
       const lastTime = marks.reduce((m, k) => Math.max(m, k.time + k.hold), -1)
@@ -1160,20 +1266,11 @@ export const useStore = create<BlockoutState>((set, get) => ({
     })
   },
 
-  toggleMarkSelected(entityId, markId) {
+  toggleMarkSelected(_entityId, markId) {
+    // Fork (editing): marks of several lanes can be selected together.
     const sel = get().selection
-    let ids: string[] = []
-    if (sel?.kind === 'mark' && sel.entityId === entityId) ids = [sel.markId]
-    else if (sel?.kind === 'marks' && sel.entityId === entityId) ids = [...sel.markIds]
-    ids = ids.includes(markId) ? ids.filter((i) => i !== markId) : [...ids, markId]
-    set({
-      selection:
-        ids.length === 0
-          ? null
-          : ids.length === 1
-            ? { kind: 'mark', entityId, markId: ids[0]! }
-            : { kind: 'marks', entityId, markIds: ids }
-    })
+    const ids = sel?.kind === 'mark' ? [sel.markId] : sel?.kind === 'marks' ? sel.markIds : []
+    get().selectMarks(ids.includes(markId) ? ids.filter((i) => i !== markId) : [...ids, markId])
   },
 
   marryEntities(childIds, parentId) {
@@ -1751,7 +1848,7 @@ export const useStore = create<BlockoutState>((set, get) => ({
     sequenceCamera = null // fork (street-kit T5)
     get().mutate(`stage ${opts.type} sequence`, (doc) => {
       const scene = doc.scenes.find((s) => s.id === sceneId)
-      const shot = scene?.shots.find((s) => s.id === shotId)
+      const shot = shotIn(scene, shotId)
       const take = scene?.blocking.find((b) => b.id === shot?.blockingTakeId)
       if (!scene || !take) return
       for (const spec of specs) {
@@ -1840,7 +1937,7 @@ export const useStore = create<BlockoutState>((set, get) => ({
     const newIds: string[] = []
     get().mutate(`choreograph ${spec.kind}`, (doc) => {
       const scene = doc.scenes.find((s) => s.id === sceneId)
-      const shot = scene?.shots.find((s) => s.id === shotId)
+      const shot = shotIn(scene, shotId)
       const take = scene?.blocking.find((b) => b.id === shot?.blockingTakeId)
       if (!scene || !take) return
       fitShotToRoutine(scene, shot!, duration)
@@ -1915,7 +2012,7 @@ export const useStore = create<BlockoutState>((set, get) => ({
     let applied = 0
     get().mutate(`apply choreography: ${spec.kind}`, (doc) => {
       const dScene = doc.scenes.find((s) => s.id === sceneId)
-      const shot = dScene?.shots.find((s) => s.id === shotId)
+      const shot = shotIn(dScene, shotId)
       const take = dScene?.blocking.find((b) => b.id === shot?.blockingTakeId)
       if (!dScene || !take) return
       fitShotToRoutine(dScene, shot!, duration)
@@ -1958,7 +2055,7 @@ export const useStore = create<BlockoutState>((set, get) => ({
     let applied = 0
     get().mutate('restyle: motion', (doc) => {
       const scene = doc.scenes.find((s) => s.id === sceneId)
-      const shot = scene?.shots.find((s) => s.id === shotId)
+      const shot = shotIn(scene, shotId)
       const take = scene?.blocking.find((b) => b.id === shot?.blockingTakeId)
       if (!scene || !take) return
       for (const id of entityIds) {
@@ -2011,7 +2108,7 @@ export const useStore = create<BlockoutState>((set, get) => ({
     let applied = 0
     get().mutate('restyle: action', (doc) => {
       const scene = doc.scenes.find((s) => s.id === sceneId)
-      const shot = scene?.shots.find((s) => s.id === shotId)
+      const shot = shotIn(scene, shotId)
       const take = scene?.blocking.find((b) => b.id === shot?.blockingTakeId)
       if (!scene || !take) return
       for (const id of entityIds) {

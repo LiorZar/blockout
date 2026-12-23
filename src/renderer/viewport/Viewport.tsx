@@ -12,6 +12,7 @@ import { SceneManager } from './SceneManager'
 import { registerSceneManager, getSceneManager as getSceneManagerSafe } from '../export/scene-access'
 import { ReferenceUnderlay, ReferenceControls } from './ReferenceUnderlay'
 import { LENS_SET, SHOT_SIZES } from '@engine/camera'
+import { shotIn } from '@engine/shots' // fork: drafts too
 import type { AspectId, ShotSizeId } from '@engine/types'
 
 const ASPECT_ORDER: AspectId[] = ['16:9', '9:16', '2.39:1', '4:3', '1:1']
@@ -26,9 +27,11 @@ function Hud(): JSX.Element | null {
   const showPaths = useStore((s) => s.showPaths)
   const setShowMarks = useStore((s) => s.setShowMarks)
   const setShowPaths = useStore((s) => s.setShowPaths)
+  const showInside = useStore((s) => s.showInside)
+  const setShowInside = useStore((s) => s.setShowInside)
 
   const scene = doc?.scenes.find((s) => s.id === sceneId)
-  const shot = scene?.shots.find((s) => s.id === shotId)
+  const shot = shotIn(scene, shotId)
   // Lens at playhead (from marks; default 35). Fork (speed): re-renders when the lens changes, not every frame.
   const sorted = useMemo(() => [...(shot?.camera.marks ?? [])].sort((a, b) => a.time - b.time), [shot?.camera.marks])
   const lens = useStore((s) => sorted[Math.max(0, sorted.filter((m) => m.time <= s.time + 1e-6).length - 1)]?.focalLength ?? 35)
@@ -45,7 +48,7 @@ function Hud(): JSX.Element | null {
     const next = ASPECT_ORDER[(idx + 1) % ASPECT_ORDER.length]!
     mutate('aspect', (doc) => {
       for (const sc of doc.scenes) {
-        const sh = sc.shots.find((x) => x.id === shot.id)
+        const sh = shotIn(sc, shot.id)
         if (sh) sh.aspect = next
       }
     })
@@ -90,6 +93,14 @@ function Hud(): JSX.Element | null {
       >
         <span className="hud-label">{showPaths ? '👁' : '🚫'}</span>
         PATHS
+      </button>
+      <button
+        className={showInside ? 'active' : ''}
+        onClick={() => setShowInside(!showInside)}
+        title="See into closed rooms: the roof and the near walls are cut from this view (never from the shot or an export)"
+      >
+        <span className="hud-label">{showInside ? '👁' : '🚫'}</span>
+        INSIDE
       </button>
     </div>
   )
@@ -235,7 +246,7 @@ function TakeBar(): JSX.Element {
               disabled={countdown !== null}
               title="Record the camera move with a 3-2-1 countdown: fly the viewport; existing blocking replays underneath"
             >
-              ⏺ Record camera
+              ⏺ Camera in 3-2-1
             </button>
             <button
               className="btn small"
@@ -247,7 +258,7 @@ function TakeBar(): JSX.Element {
                   : 'Select one character or vehicle first to record its performance'
               }
             >
-              ⏺ Record performance
+              ⏺ Performer in 3-2-1
             </button>
           </>
         )}
@@ -304,7 +315,7 @@ function GizmoModeRow(): JSX.Element {
     getSceneManagerSafe()?.setGizmoMode(m)
   }
   return (
-    <div className="tool-row">
+    <>
       <button
         className={`btn small ${mode === 'translate' ? 'active' : ''}`}
         onClick={() => apply('translate')}
@@ -319,7 +330,7 @@ function GizmoModeRow(): JSX.Element {
       >
         ⟳ Rotate
       </button>
-    </div>
+    </>
   )
 }
 
@@ -327,6 +338,7 @@ export function Viewport(): JSX.Element {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const [viewRect, setViewRect] = useState<{ x: number; y: number; w: number; h: number } | null>(null)
   const [pipRect, setPipRect] = useState<{ x: number; y: number; w: number; h: number } | null>(null)
+  const [openTools, setOpenTools] = useState<'framing' | 'takes' | null>(null)
 
   const mode = useStore((s) => s.mode)
   const lookThrough = useStore((s) => s.lookThrough)
@@ -448,14 +460,21 @@ export function Viewport(): JSX.Element {
                 {recording ? '■ Stop' : singleEntitySelected ? '● Record performer' : '● Record camera'}
               </button>
               <RecordControlToggle />
+              {/* Fork (editing): the framings and the take loop open under their own button; the six rows covered the view. */}
+              <button className={`btn small ${openTools === 'framing' ? 'active' : ''}`} onClick={() => setOpenTools(openTools === 'framing' ? null : 'framing')} title="Frame the subject by shot size (WS … CU) or by set-up (two-shot, over the shoulder, reverse …)">
+                Framing {openTools === 'framing' ? '▴' : '▾'}
+              </button>
+              <button className={`btn small ${openTools === 'takes' ? 'active' : ''}`} onClick={() => setOpenTools(openTools === 'takes' ? null : 'takes')} title="Rehearse, record with a countdown, review">
+                Takes {openTools === 'takes' ? '▴' : '▾'}
+              </button>
               <ReferenceControls />
             </div>
           )}
-          {mode === 'shoot' && <ShotSizeRow />}
-          {mode === 'shoot' && <FramingRow />}
-          {mode === 'shoot' && <TakeBar />}
-          <GizmoModeRow />
+          {mode === 'shoot' && openTools === 'framing' && <ShotSizeRow />}
+          {mode === 'shoot' && openTools === 'framing' && <FramingRow />}
+          {mode === 'shoot' && (openTools === 'takes' || recording) && <TakeBar />}
           <div className="tool-row">
+            <GizmoModeRow />
             <button
               className="btn small"
               disabled={!selection || (selection.kind !== 'entity' && selection.kind !== 'entities')}

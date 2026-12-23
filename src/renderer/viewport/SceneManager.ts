@@ -22,6 +22,7 @@ import { DropInViewer, SceneFormat } from '@mkkellogg/gaussian-splats-3d'
 import type { ShotEvaluator } from '@engine/evaluate'
 import { evaluatorFor } from '../evaluator-cache' // fork (speed)
 import { newId } from '@engine/ids'
+import { shotIn } from '@engine/shots' // fork: drafts too
 import { animationInput } from '@engine/mocap/inputs'
 import {
   frameSubject as frameSubjectMath,
@@ -45,6 +46,9 @@ import { buildAsset, labelSprite, type AnimInput, type BuiltAsset } from './buil
 import { isShared, sharedLabelSprite, warmOverlay } from './overlay-cache' // fork (main-thread)
 import { MarkField, type FieldMark } from './mark-field' // fork (speed)
 import { LanePaths, type LanePath } from './lane-paths' // fork (speed)
+import { SHADOW_MAP, fitSun } from './sun-fit' // fork (clip quality)
+import { Cutaway } from './cutaway' // fork (editing)
+import { fitLabel } from './label-fit' // fork (editing)
 import { heldWeaponMatrix, steadyArm } from './hold'
 import { canHoldWeapons, weaponSpec, type HeldWeapon } from '@engine/weapons'
 import { personDims } from '@engine/skeleton'
@@ -81,6 +85,9 @@ interface EntityVisual {
   root: THREE.Group
   label?: THREE.Sprite
   customLoaded?: boolean
+  /** Fork: a set piece's bounds in the world (what casts shadows), and the entity they were measured for. */
+  box?: THREE.Box3
+  boxOf?: Entity
   /** Fork (weapons): the gait and joint overrides of the last animate() call. */
   lastGait?: string
   lastOverrides?: Record<string, number>
@@ -235,6 +242,7 @@ export class SceneManager {
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap
     // Fork (export-look): ACES at exposure 1.45, shared with the export renderer.
     applyViewLook(this.renderer)
+    this.renderer.localClippingEnabled = true // fork (editing): the cutaway; the export renderer has it off
 
     this.scene.background = new THREE.Color(0x1a1c20)
 
@@ -268,7 +276,8 @@ export class SceneManager {
     this.overlay.add(grid)
     const ground = new THREE.Mesh(
       new THREE.PlaneGeometry(200, 200),
-      new THREE.ShadowMaterial({ opacity: 0.3 })
+      // Fork: behind any set floor at the same height (they fought over each pixel: striped floors); that floor shows its own shadows.
+      new THREE.ShadowMaterial({ opacity: 0.3, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 })
     )
     ground.rotation.x = -Math.PI / 2
     ground.receiveShadow = true
@@ -280,13 +289,7 @@ export class SceneManager {
     this.scene.add(this.ambient)
     this.sun = new THREE.DirectionalLight(0xffffff, 2.2)
     this.sun.castShadow = true
-    this.sun.shadow.mapSize.set(2048, 2048)
-    this.sun.shadow.camera.left = -25
-    this.sun.shadow.camera.right = 25
-    this.sun.shadow.camera.top = 25
-    this.sun.shadow.camera.bottom = -25
-    this.sun.shadow.camera.far = 100
-    this.sun.shadow.bias = -0.0004
+    this.sun.shadow.mapSize.set(SHADOW_MAP, SHADOW_MAP) // fork: its square is fitted to the set (fitSun, applyEnvironment)
     this.scene.add(this.sun)
     this.scene.add(this.sun.target)
     for (let i = 0; i < 4; i++) {
@@ -498,6 +501,7 @@ export class SceneManager {
     this.syncScans()
     this.applyTime(s.time)
     this.syncSelection()
+    this.cutaway.forget()
     this.requestDraw()
   }
 
@@ -640,6 +644,54 @@ export class SceneManager {
     })
   }
 
+  private sunDir = new THREE.Vector3(0, 1, 0)
+
+  /** Fork (editing): the roof and near walls left out of the free view (cutaway.ts). */
+  private cutaway = new Cutaway()
+
+  /** Fork (editing): what the cut may open: environments, custom models and walls, not the cast or its props. */
+  private isSet(e: Entity): boolean {
+    return e.assetId.startsWith('env.') || e.assetId.startsWith('custom.') || e.assetId.startsWith('set.')
+  }
+
+  /** Fork (editing): name labels sized for the camera about to draw. */
+  private fitLabels(camera: THREE.PerspectiveCamera): void {
+    camera.updateMatrixWorld()
+    for (const v of this.visuals.values()) if (v.label) fitLabel(v.label, camera)
+  }
+
+  /** Fork: the shadow map fitted to the set and the marks (sun-fit.ts). */
+  private fitShadows(): void {
+    const stage = new THREE.Box3()
+    const action = new THREE.Box3()
+    const at = new THREE.Vector3()
+    const take = this.docScene?.blocking.find((b) => b.id === this.shot?.blockingTakeId)
+    const marks = new Map(take?.tracks.map((tr) => [tr.entityId, tr.marks]))
+    for (const v of this.visuals.values()) {
+      const e = v.entity
+      const own = marks.get(e.id) ?? []
+      if (own.length === 0 && (e.attachedTo || e.heldBy)) continue // where its parent is
+      if (own.length > 0 || e.assetId.startsWith('person.')) {
+        // A performer: where its marks are, with room for its reach and height.
+        const h = entityHeight(e.assetId, e.transform.scale, e.params)
+        for (const p of own.length > 0 ? own.map((m) => m.position) : [e.transform.position]) {
+          action.expandByPoint(at.set(p.x - h / 2, p.y, p.z - h / 2)).expandByPoint(at.set(p.x + h / 2, p.y + h, p.z + h / 2))
+        }
+        continue
+      }
+      if (v.boxOf !== e) {
+        v.boxOf = e
+        v.box = new THREE.Box3()
+        v.root.updateWorldMatrix(true, true)
+        v.root.traverse((o) => {
+          if (o instanceof THREE.Mesh && o.castShadow) v.box!.expandByObject(o)
+        })
+      }
+      stage.union(v.box!)
+    }
+    fitSun(this.sun, this.sunDir, stage.union(action), action)
+  }
+
   private addEntityVisual(entity: Entity): void {
     const built = buildAsset(entity.assetId, entity.params)
     const root = new THREE.Group()
@@ -648,6 +700,7 @@ export class SceneManager {
     this.scene.add(root)
     const visual: EntityVisual = { entity, built, root }
     this.visuals.set(entity.id, visual)
+    if (this.isSet(entity)) this.cutaway.adopt(built.group)
     this.applyEntityBase(visual)
     this.syncLabel(visual)
     if (entity.assetId.startsWith('custom.') && entity.sourceFile) {
@@ -686,6 +739,10 @@ export class SceneManager {
         registerDramaGeometry(rel, gltf.scene)
         visual.root.add(gltf.scene)
         visual.customLoaded = true
+        visual.boxOf = undefined
+        this.cutaway.adopt(gltf.scene)
+        this.cutaway.forget()
+        this.fitShadows()
       })
     } catch (e) {
       useStore.getState().toast(`Could not load model: ${String(e)}`, 'error')
@@ -888,8 +945,8 @@ export class SceneManager {
       Math.sin(env.sunElevation) * r,
       Math.sin(env.sunAzimuth) * Math.cos(env.sunElevation) * r
     )
-    this.sun.position.copy(sunDir)
-    this.sun.target.position.set(0, 0, 0)
+    this.sunDir.copy(sunDir)
+    this.fitShadows()
 
     // Physical sky dome. Enabled only for the *Sky presets; the sun uniform is
     // a pure function of the scene's sun direction, so it stays deterministic.
@@ -1028,7 +1085,7 @@ export class SceneManager {
     const hits = this.raycaster.intersectObjects(pickables, true)
     // Label sprites float above heads — picking through them selects what
     // the user actually aimed at.
-    const hit = hits.find((h) => !(h.object instanceof THREE.Sprite))
+    const hit = hits.find((h) => !(h.object instanceof THREE.Sprite) && !(!s.lookThrough && this.cutaway.hides(h.point)))
     if (hit) {
       let o: THREE.Object3D | null = hit.object
       while (o) {
@@ -1099,7 +1156,8 @@ export class SceneManager {
     )
     const meshes: THREE.Object3D[] = []
     for (const v of this.visuals.values()) meshes.push(v.root)
-    const hits = down.intersectObjects(meshes, true).filter((h) => !(h.object instanceof THREE.Sprite))
+    // Fork (editing): under a roof that is cut from the view, on the room's floor, not on the roof.
+    const hits = down.intersectObjects(meshes, true).filter((h) => !(h.object instanceof THREE.Sprite) && !this.cutaway.hides(h.point))
     return hits.length > 0 ? Math.max(0, hits[0]!.point.y) : 0
   }
 
@@ -1294,16 +1352,20 @@ export class SceneManager {
       const shotId = this.shot?.id
       s.mutate('move camera', (doc) => {
         for (const scene of doc.scenes) {
-          const shot = scene.shots.find((x) => x.id === shotId)
+          const shot = shotIn(scene, shotId)
           const m = shot?.camera.marks.find((x) => x.id === mark.id)
           if (m) {
             m.position = { x: pos.x, y: pos.y, z: pos.z }
             m.pan = e.y
             m.tilt = e.x
             m.roll = e.z
+            // Fork: a framing held by shot words is solved again every frame and would snap back; the drag takes it over.
+            delete m.shot
+            delete shot!.camera.move
           }
         }
       })
+      if (mark.shot) s.toast('The camera is yours now: this mark no longer follows its shot words.', 'info')
       return
     }
 
@@ -1384,19 +1446,16 @@ export class SceneManager {
     })
   }
 
+  /** Fork: the open shot, in the scene that holds it: a draft and its shot can carry marks of the same ids. */
+  private openShot(scene: DocScene): Shot[] {
+    const shot = shotIn(scene, this.shot?.id)
+    return shot ? [shot] : []
+  }
+
   private duplicateSelection(): void {
     const s = this.currentState()
-    const ids = selectedEntityIds(s.selection)
-    for (const id of ids) {
-      const visual = this.visuals.get(id)
-      if (!visual) continue
-      const e = visual.entity
-      s.addEntity(e.assetId, {
-        x: e.transform.position.x + 0.8,
-        y: e.transform.position.y,
-        z: e.transform.position.z + 0.8
-      })
-    }
+    // Fork: one undo step for the whole selection; a copy keeps the turn, scale, build and model it was copied from.
+    s.duplicateEntities(selectedEntityIds(s.selection), { x: 0.8, z: 0.8 })
   }
 
   private deleteSelection(): void {
@@ -1501,7 +1560,7 @@ export class SceneManager {
     }
     s.mutate('set lens', (doc) => {
       for (const scene of doc.scenes) {
-        for (const shot of scene.shots) {
+        for (const shot of this.openShot(scene)) {
           const m = shot.camera.marks.find((x) => x.id === mark.id)
           if (m) m.focalLength = focalLength
         }
@@ -1563,7 +1622,7 @@ export class SceneManager {
     } else {
       s.mutate('auto-frame', (doc) => {
         for (const scene of doc.scenes) {
-          for (const shot of scene.shots) {
+          for (const shot of this.openShot(scene)) {
             const m = shot.camera.marks.find((x) => x.id === mark.id)
             if (m) {
               m.position = { x: px, y: py, z: pz }
@@ -1629,7 +1688,7 @@ export class SceneManager {
         if (fresh) {
           s.mutate(label, (doc) => {
             for (const scene of doc.scenes)
-              for (const shot of scene.shots) {
+              for (const shot of this.openShot(scene)) {
                 const m = shot.camera.marks.find((x) => x.id === fresh.id)
                 if (m) m.roll = roll
               }
@@ -1639,7 +1698,7 @@ export class SceneManager {
     } else {
       s.mutate(label, (doc) => {
         for (const scene of doc.scenes)
-          for (const shot of scene.shots) {
+          for (const shot of this.openShot(scene)) {
             const m = shot.camera.marks.find((x) => x.id === mark.id)
             if (m) {
               m.position = { x: pos.x, y: pos.y, z: pos.z }
@@ -2340,6 +2399,7 @@ export class SceneManager {
     if (this.framesDue <= 0 && now - this.lastDrawAt < IDLE_REDRAW_MS) return
     this.framesDue--
     this.lastDrawAt = now
+    this.drewLast = null
 
     if (s.playing && this.shot) {
       // Fork (sound): with sound playing, the playhead is the audio clock (held back by the output latency), so picture and sound can't drift.
@@ -2449,11 +2509,17 @@ export class SceneManager {
       this.renderer.clear()
       this.renderer.setScissor(vx, vy, vw, vh)
       this.renderer.setViewport(vx, vy, vw, vh)
+      this.cutaway.close()
+      this.fitLabels(this.shotCam)
       this.renderer.render(this.scene, this.shotCam)
       this.renderer.setScissorTest(false)
       this.onViewRect?.({ x: vx, y: h - vy - vh, w: vw, h: vh })
     } else {
       this.renderer.setViewport(0, 0, w, h)
+      if (s.showInside && !s.recording)
+        this.cutaway.aim(this.freeCam.position, this.controls.target, [...this.visuals.values()].filter((v) => this.isSet(v.entity)).map((v) => v.root))
+      else this.cutaway.close()
+      this.fitLabels(this.freeCam)
       this.renderer.render(this.scene, this.freeCam)
       this.onViewRect?.(null)
 
@@ -2494,7 +2560,12 @@ export class SceneManager {
         this.renderer.setViewport(px, py, pw, ph)
         // Fork (speed): the shadows of this frame are drawn already (they don't depend on the camera).
         this.renderer.shadowMap.autoUpdate = false
+        const cut = this.cutaway.planes.map((p) => p.clone())
+        this.cutaway.close()
+        this.fitLabels(this.shotCam)
         this.renderer.render(this.scene, this.shotCam)
+        // The free view's cut stands until its next frame: a click goes by what is on the screen.
+        this.cutaway.restore(cut)
         this.renderer.shadowMap.autoUpdate = true
         this.renderer.setScissorTest(false)
 
@@ -2665,6 +2736,7 @@ export class SceneManager {
       this.shotCam.aspect = width / height
       this.shotCam.updateProjectionMatrix()
     }
+    if (opts.showLabels && pass === 'clean') this.fitLabels(cam) // fork (editing)
     exportRenderer.setSize(width, height, false)
     exportRenderer.setViewport(0, 0, width, height)
     // Render twice: the first render after another GL context has touched
@@ -2673,8 +2745,10 @@ export class SceneManager {
     // Fork (fix-topdown): a flush after every draw, so the browser's own mid-frame flushes can't move a pixel.
     // Fork (export-look): the clean pass keeps the viewport's look; depth / normal stay linear.
     const restoreLook = lookForPass(exportRenderer, pass)
+    // Fork (clip quality): only when something else drew since: inside a pass every frame follows its own kind.
+    if (this.drewLast?.renderer !== exportRenderer || this.drewLast.pass !== pass) renderStable(exportRenderer, this.scene, cam)
     renderStable(exportRenderer, this.scene, cam)
-    renderStable(exportRenderer, this.scene, cam)
+    this.drewLast = { renderer: exportRenderer, pass }
     restoreLook()
 
     this.scene.overrideMaterial = null
@@ -2697,6 +2771,9 @@ export class SceneManager {
     for (const [sprite, was] of labelStates) sprite.visible = was
     for (const [root, was] of excludedStates) root.visible = was
   }
+
+  /** Fork (clip quality): the export pass drawn last, when nothing else has drawn since (renderFrameAt's warm-up). */
+  private drewLast: { renderer: THREE.WebGLRenderer; pass: RenderPass } | null = null
 
   /** Top-down blocking diagram camera + overlay paths forced visible. */
   renderTopDown(exportRenderer: THREE.WebGLRenderer, width: number, height: number): void {
@@ -2739,7 +2816,9 @@ export class SceneManager {
     const gizmoWas = gizmo.visible
     gizmo.visible = false
     exportRenderer.setSize(width, height, false)
+    for (const v of this.visuals.values()) if (v.label?.userData.own) v.label.scale.copy(v.label.userData.own as THREE.Vector3) // fork (editing)
     renderStable(exportRenderer, this.scene, cam) // fork (fix-topdown)
+    this.drewLast = null
     restoreSelection()
     gizmo.visible = gizmoWas
     this.tintedMaterials.forEach((t, i) => {

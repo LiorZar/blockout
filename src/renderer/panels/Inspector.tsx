@@ -20,6 +20,7 @@ import { pickFramingSubjectIds } from '@engine/framing'
 import { ACTION_PRESETS } from '@engine/action-presets'
 import { ShotEvaluator } from '@engine/evaluate'
 import { newId } from '@engine/ids'
+import { shotIn } from '@engine/shots' // fork: drafts too
 import { getSceneManager } from '../export/scene-access'
 import type {
   ActorMark,
@@ -284,13 +285,10 @@ function findScene(doc: ProjectDoc, sceneId: string): Scene | undefined {
   return doc.scenes.find((s) => s.id === sceneId)
 }
 function findShot(doc: ProjectDoc, sceneId: string, shotId: string): Shot | undefined {
-  return findScene(doc, sceneId)?.shots.find((s) => s.id === shotId)
+  return shotIn(findScene(doc, sceneId), shotId)
 }
 /** Find a shot that may live in scene.shots OR scene.drafts (a draft is the current shot). */
-function findShotOrDraft(doc: ProjectDoc, sceneId: string, shotId: string): Shot | undefined {
-  const sc = findScene(doc, sceneId)
-  return sc?.shots.find((s) => s.id === shotId) ?? sc?.drafts?.find((s) => s.id === shotId)
-}
+const findShotOrDraft = findShot
 function findEntity(doc: ProjectDoc, sceneId: string, entityId: string): Entity | undefined {
   return findScene(doc, sceneId)?.entities.find((e) => e.id === entityId)
 }
@@ -860,7 +858,7 @@ function EntityInspector({
               }
               // Unmount any camera parented to the deleted entity — its
               // local-frame marks would otherwise re-base to world space.
-              for (const sh of sc.shots) {
+              for (const sh of [...sc.shots, ...(sc.drafts ?? [])]) {
                 if (sh.camera.mountEntityId === entityId) delete sh.camera.mountEntityId
               }
             })

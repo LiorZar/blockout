@@ -34,7 +34,7 @@ export function createProject(name: string): ProjectDoc {
     version: SCHEMA_VERSION,
     id: newId('proj'),
     name,
-    settings: { defaultProfileId: 'seedance-2' },
+    settings: { defaultProfileId: 'minimax-h3-max' }, // Fork: the model built for this job
     scenes: []
   }
   doc.scenes.push(createScene(1))

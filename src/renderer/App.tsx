@@ -4,8 +4,11 @@
  * Stage/Shoot/Deliver layouts, global keyboard map, and autosave.
  */
 
-import { useCallback, useEffect } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { useStore, currentProjectJson } from './store'
+import { saveOpenProject } from './save'
+import { markLanes } from '@engine/marks'
+import { STEP_KEYS, stepped } from './step'
 import { ViewportPortal, ViewportSlot } from './viewport/ViewportSlot' // fork (main-thread): one Viewport across the modes
 import { Library } from './panels/Library'
 import { Inspector } from './panels/Inspector'
@@ -71,6 +74,37 @@ export function Credits({ compact = false }: { compact?: boolean }): JSX.Element
   )
 }
 
+/** Fork: the projects opened last, one click away. */
+function RecentProjects({ onOpen }: { onOpen: (folder: string) => Promise<void> }): JSX.Element | null {
+  const [recent, setRecent] = useState<{ folder: string; name: string; openedAt: number }[]>([])
+  const refresh = useCallback(() => void window.blockout.recentProjects().then(setRecent, () => setRecent([])), [])
+  useEffect(refresh, [refresh])
+  if (recent.length === 0) return null
+  const open = async (folder: string): Promise<void> => {
+    const opened = await window.blockout.openRecentProject(folder)
+    if (opened) return onOpen(opened)
+    useStore.getState().toast('That project is no longer there.', 'error')
+    refresh()
+  }
+  return (
+    <div className="recent-projects">
+      <div className="panel-title">Recent projects</div>
+      {recent.map((r) => (
+        <div key={r.folder} className="recent-project">
+          <button onClick={() => void open(r.folder)} title={r.folder}>
+            <span className="recent-name">{r.name}</span>
+            <span className="recent-where">{r.folder.replace(/[\\/][^\\/]+$/, '')}</span>
+            <span className="recent-when">{new Date(r.openedAt).toLocaleDateString()}</span>
+          </button>
+          <button className="recent-forget" title="Take it off this list (the project stays on disk)" onClick={() => void window.blockout.forgetRecentProject(r.folder).then(refresh)}>
+            ✕
+          </button>
+        </div>
+      ))}
+    </div>
+  )
+}
+
 function Welcome(): JSX.Element {
   const newProject = useStore((s) => s.newProject)
   const loadFromJson = useStore((s) => s.loadFromJson)
@@ -81,13 +115,10 @@ function Welcome(): JSX.Element {
     if (!project) return
     const { folder, name } = project
     newProject(folder, name)
-    const json = currentProjectJson()
-    if (json) await window.blockout.saveProject(folder, json)
+    await saveOpenProject()
   }, [newProject])
 
-  const onOpen = useCallback(async () => {
-    const folder = await window.blockout.openProjectDialog()
-    if (!folder) return
+  const openFolder = useCallback(async (folder: string) => {
     const { json, backupJson, backupNewer } = await window.blockout.loadProject(folder)
     if (!json && !backupJson) {
       toast('No project.json found in that folder.', 'error')
@@ -104,6 +135,10 @@ function Welcome(): JSX.Element {
       toast('Recovered from autosave backup.', 'success')
     }
   }, [loadFromJson, toast])
+  const onOpen = useCallback(async () => {
+    const folder = await window.blockout.openProjectDialog()
+    if (folder) await openFolder(folder)
+  }, [openFolder])
 
   return (
     <div className="welcome">
@@ -127,6 +162,7 @@ function Welcome(): JSX.Element {
           ? Tutorial
         </button>
       </div>
+      <RecentProjects onOpen={openFolder} />
       <Credits />
     </div>
   )
@@ -143,11 +179,24 @@ function useAutosave(): void {
   useEffect(() => {
     if (!hasDoc || !folder) return
     const interval = setInterval(() => {
-      const json = currentProjectJson()
-      if (json) void window.blockout.saveBackup(folder, json)
+      // Fork: a saved project needs no backup (and a newer one would offer to restore it).
+      const json = useStore.getState().dirty ? currentProjectJson() : null
+      if (json) void window.blockout.saveBackup(folder, json).catch((e: Error) => console.warn(`[autosave] ${e.message}`))
     }, 60_000)
     return () => clearInterval(interval)
   }, [hasDoc, folder])
+}
+
+/** Fork: main asks before the window closes with unsaved work (main/close-guard.ts). */
+function useCloseQuestion(): void {
+  useEffect(() => {
+    const offCheck = window.blockout.onCloseCheck((id) => window.blockout.replyCloseCheck(id, { dirty: !!useStore.getState().doc && useStore.getState().dirty }))
+    const offSave = window.blockout.onCloseSave((id) => void saveOpenProject().then((r) => window.blockout.replyCloseSave(id, r)))
+    return () => {
+      offCheck()
+      offSave()
+    }
+  }, [])
 }
 
 function useKeyboard(): void {
@@ -162,24 +211,32 @@ function useKeyboard(): void {
       if (inField) return
 
       const meta = e.metaKey || e.ctrlKey
-      if (meta && e.key === 'z' && !e.shiftKey) {
+      const key = e.key.toLowerCase() // Fork: Caps Lock turned undo into redo and dropped save
+      if (meta && key === 'z' && !e.shiftKey) {
         e.preventDefault()
         s.undo()
-      } else if (meta && (e.key === 'Z' || (e.key === 'z' && e.shiftKey))) {
+      } else if (meta && key === 'z') {
         e.preventDefault()
         s.redo()
-      } else if (meta && e.key === 's') {
+      } else if (meta && key === 's') {
         e.preventDefault()
-        const json = currentProjectJson()
-        if (json && s.projectFolder) {
-          void window.blockout.saveProject(s.projectFolder, json).then(() => s.markSaved())
-        }
+        void saveOpenProject()
+      } else if (meta && key === 'c' && s.copySelectedMarks()) {
+        e.preventDefault()
+      } else if (meta && key === 'v' && s.mode === 'shoot') {
+        e.preventDefault()
+        s.pasteCopiedMarks()
+      } else if (STEP_KEYS.has(e.key) && !meta && !e.altKey && s.shot()) {
+        // Fork (editing): step the playhead: a frame, a second with Shift, to a mark, to an end.
+        e.preventDefault()
+        s.setPlaying(false)
+        s.setTime(stepped(e.key, e.shiftKey, s.time, s.shot()!, markLanes(s.scene(), s.shotId), s.selection))
       } else if (e.key === ' ') {
         e.preventDefault()
         s.setPlaying(!s.playing)
       } else if (e.key === 'm' || e.key === 'M') {
         if (s.mode === 'shoot' && s.selection) s.setDroppingMarks(!s.droppingMarks)
-      } else if (e.key === 'c' || e.key === 'C') {
+      } else if (!meta && key === 'c') {
         // Toggle everywhere except Deliver (which is always the shot view) —
         // being stuck in look-through with no exit was a real trap.
         if (s.mode !== 'deliver') s.setLookThrough(!s.lookThrough)
@@ -213,8 +270,6 @@ export function App(): JSX.Element {
   const mode = useStore((s) => s.mode)
   const setMode = useStore((s) => s.setMode)
   const dirty = useStore((s) => s.dirty)
-  const markSaved = useStore((s) => s.markSaved)
-  const folder = useStore((s) => s.projectFolder)
   const narrow = useNarrowLayout()
   const panels = useOverlayPanels(narrow)
   const appClass = `app ${PLATFORM_CLASS}${narrow ? ' narrow' : ''}`
@@ -224,15 +279,10 @@ export function App(): JSX.Element {
 
   useAutosave()
   useKeyboard()
+  useCloseQuestion()
   useSoundPlayer()
 
-  const onSave = useCallback(async () => {
-    const json = currentProjectJson()
-    if (json && folder) {
-      await window.blockout.saveProject(folder, json)
-      markSaved()
-    }
-  }, [folder, markSaved])
+  const onSave = useCallback(() => void saveOpenProject(), [])
 
   if (!doc) {
     return (

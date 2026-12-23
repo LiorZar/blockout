@@ -322,7 +322,7 @@ const TASKS: { area: string; items: Task[] }[] = [
         a: (
           <>
             Select the camera and press <Kbd>C</Kbd> to look through it, then pick a shot size
-            (WS/MS/CU) to auto-frame, or a framing (<b>2-SHOT / OTS / REV / TOP / LOW / DUTCH</b>).
+            under <b>Framing</b> (WS/MS/CU) to auto-frame, or a framing (<b>2-SHOT / OTS / REV / TOP / LOW / DUTCH</b>).
           </>
         )
       },
@@ -515,10 +515,18 @@ const SHORTCUTS: [string, string][] = [
   ['W A S D / Q E', 'Fly the view, Q / E down / up (pointer over the viewport; ⇧ faster)'],
   ['Drag a path knob', 'Curve the path of the selected performer or camera through that mark (double-click the knob: straight again)'],
   ['Space', 'Play / pause the shot'],
+  // Fork (editing): the timeline.
+  ['← / →', 'Step one frame (⇧: one second)'],
+  ['↑ / ↓', 'Jump to the previous / next mark (of the selected lane, else of the camera)'],
+  ['Home / End', 'Jump to the start / end of the shot'],
+  [`${MOD} + wheel`, 'Zoom the timeline round the pointer'],
+  ['Drag on empty lanes', 'Select every mark in the box (⇧ adds); dragging one of them moves them all'],
+  [`${ALT} while dragging`, 'No snapping to frames, marks, sounds or the playhead'],
+  [`${MOD}C / ${MOD}V`, 'Copy marks / paste them at the playhead (one performer’s marks go to the performer selected)'],
   ['M', 'Drop marks for the selection (click the floor)'],
   ['C', 'Look through the shot camera'],
   ['G / R', 'Gizmo: move / rotate'],
-  ['⇧-click', 'Multi-select entities, or marks on the timeline'],
+  ['⇧-click', 'Multi-select entities, or marks on the timeline (any lanes)'],
   [`${MOD}A / ⇧${MOD}A`, 'Select all marks in the shot / in the current lane'],
   [`${MOD}D`, 'Duplicate selection'],
   ['⌫', 'Delete selection (all of a multi-selection)'],

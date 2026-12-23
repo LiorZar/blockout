@@ -116,3 +116,17 @@ describe('store.mutate', () => {
     expect(st().doc).toBe(second)
   })
 })
+
+describe('vehicle warnings', () => {
+  it('blame the leg that jumps, not the slow one beside it', () => {
+    const doc = createProject('car')
+    const scene = doc.scenes[0]!
+    const car = createEntity('vehicle.sedan', 'Car', { x: 0, y: 0, z: 0 })
+    scene.entities.push(car)
+    scene.shots[0]!.duration = 4
+    scene.blocking[0]!.tracks = [{ entityId: car.id, marks: [[0, 0], [2, 2], [2.2, 52], [4, 54]].map(([t, z]) => ({ ...createActorMark({ x: 0, y: 0, z: z! }, t!, 'walk'), id: `m${t}` })) }]
+    const warned = new ShotEvaluator(scene, scene.shots[0]!).warnings()
+    expect(warned.length).toBeGreaterThanOrEqual(2)
+    expect(new Set(warned.map((w) => w.toMarkId))).toEqual(new Set(['m2.2']))
+  })
+})

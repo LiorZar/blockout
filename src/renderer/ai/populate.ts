@@ -5,6 +5,7 @@
  * mark matching the reference framing. One undo step reverts everything.
  */
 
+import { shotIn } from '../../engine/shots' // fork: drafts too
 import { useStore } from '../store'
 import { createEntity, createCameraMark } from '@engine/schema'
 import { assetSpec } from '@engine/assets'
@@ -56,7 +57,7 @@ export async function populateFromReference(): Promise<void> {
 
     // Camera suggestion: only when the current shot has no marks yet — never
     // overwrite a camera move the filmmaker already built.
-    const shot = scene.shots.find((x) => x.id === shotId)
+    const shot = shotIn(scene, shotId)
     if (shot && shot.camera.marks.length === 0) {
       const cam = layout.camera
       shot.camera.marks.push(

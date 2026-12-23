@@ -7,13 +7,15 @@
  * does is undoable, autosaved, and visible live.
  */
 
-import { useStore, currentProjectJson, fightNotice, lastRoutineReport, lastSequenceCamera, refightShot, releaseHeldBy, routineFightStaged, slowFight, slowRoutine, solveInScene, stageFightOffThread, updateFightOffThread } from '../store'
+import { useStore, fightNotice, lastRoutineReport, lastSequenceCamera, refightShot, releaseHeldBy, routineFightStaged, slowFight, slowRoutine, solveInScene, stageFightOffThread, updateFightOffThread } from '../store'
+import { saveOpenProject } from '../save'
 import { offThread } from '../fight-offthread'
 import { ASSET_CATALOG, assetSpec } from '@engine/assets'
 import { isMocapAsset, waitForMocap } from '@engine/mocap/registry'
 import { assetListed, mocapStatus } from '../mocap/library'
 import { createActorMark, createCameraMark } from '@engine/schema'
 import { newId } from '@engine/ids'
+import { shotIn } from '@engine/shots' // fork: drafts too
 import { nextLabelColor, resolveColor, LABEL_COLOR_NAMES } from '@engine/palette'
 import { RIGS } from '@engine/rigs'
 import { GAITS } from '@engine/gaits'
@@ -225,7 +227,7 @@ function mutateActive(label: string, fn: (scene: Scene, shot: Shot | undefined) 
   const st = useStore.getState()
   st.mutate(label, (doc) => {
     const scene = doc.scenes.find((sc) => sc.id === st.sceneId)
-    if (scene) fn(scene, scene.shots.find((sh) => sh.id === st.shotId))
+    if (scene) fn(scene, shotIn(scene, st.shotId))
   })
 }
 
@@ -470,7 +472,8 @@ function shotSpecFromParams(params: Params, scene: Scene): ShotSpec {
 const CAMERA_ONLY = ['panDeg', 'tiltDeg', 'rollDeg', 'focalLength', 'focusDistance']
 
 function exportProfileId(params: Params, tool: string): string {
-  const id = str(params, 'profileId') ?? 'seedance-2'
+  // Fork: default to the project's saved default profile, falling back to H3 Max.
+  const id = str(params, 'profileId') ?? useStore.getState().doc?.settings.defaultProfileId ?? 'minimax-h3-max'
   if (!BUILTIN_PROFILES.some((p) => p.id === id)) {
     throw new Error(`${tool}: unknown profileId "${id}" — call list_export_profiles for ids.`)
   }
@@ -479,8 +482,8 @@ function exportProfileId(params: Params, tool: string): string {
 
 function exportResolution(params: Params, tool: string): ExportResolution {
   const r = str(params, 'resolution') ?? 'auto'
-  if (r !== 'auto' && r !== '720p' && r !== '1080p') {
-    throw new Error(`${tool}: resolution must be auto, 720p or 1080p (got "${r}").`)
+  if (r !== 'auto' && r !== '480p' && r !== '720p' && r !== '1080p') {
+    throw new Error(`${tool}: resolution must be auto, 480p, 720p or 1080p (got "${r}").`)
   }
   return r
 }
@@ -492,9 +495,19 @@ function projectRelative(path: string): string {
   return folder && p.startsWith(folder + '/') ? p.slice(folder.length + 1) : p
 }
 
+// Track the in-flight MCP export so caller disconnects can cancel it and busy errors name it.
+let activeExport: { id: string; action: string } | null = null
+
+function busyError(): string {
+  const p = useStore.getState().exportProgress
+  const what = activeExport?.action ?? (p.label || 'export')
+  const progress = p.totalFrames > 0 ? ` (${p.frame}/${p.totalFrames} frames)` : p.label ? ` (${p.label})` : ''
+  return `An export is already running: ${what}${progress}. Try again when it finishes.`
+}
+
 function requireIdle(): void {
   if (useStore.getState().exportProgress.running) {
-    throw new Error('An export is already running. Try again when it finishes.')
+    throw new Error(busyError())
   }
 }
 
@@ -663,7 +676,7 @@ function involvesBots(action: string, params: Params): boolean {
 async function execute(action: string, params: Params): Promise<unknown> {
   const s = useStore.getState()
   if (s.exportProgress.running && !ALLOWED_DURING_EXPORT.test(action)) {
-    throw new Error('An export is already running.')
+    throw new Error(busyError())
   }
   // Fork (qa-fixes): a call that casts or moves a bot waits for the library's clips, and says so if they never come.
   if (involvesBots(action, params) && !(await waitForMocap(MOCAP_WAIT))) {
@@ -833,7 +846,7 @@ async function execute(action: string, params: Params): Promise<unknown> {
       let ok = false
       s.mutate('agent: actor mark', (doc) => {
         const scene = doc.scenes.find((sc) => sc.id === useStore.getState().sceneId)
-        const shot = scene?.shots.find((sh) => sh.id === useStore.getState().shotId)
+        const shot = shotIn(scene, useStore.getState().shotId)
         const take = scene?.blocking.find((b) => b.id === shot?.blockingTakeId)
         if (!scene || !take || !scene.entities.some((e) => e.id === entityId)) return
         let track = take.tracks.find((t) => t.entityId === entityId)
@@ -849,7 +862,7 @@ async function execute(action: string, params: Params): Promise<unknown> {
       if (!ok) throw new Error(`No entity "${entityId}" in the current scene — call get_state for ids.`)
       const sc = useStore.getState().scene()
       const e = sc?.entities.find((en) => en.id === entityId)
-      const take = sc?.blocking.find((b) => b.id === sc.shots.find((sh) => sh.id === useStore.getState().shotId)?.blockingTakeId)
+      const take = sc?.blocking.find((b) => b.id === shotIn(sc, useStore.getState().shotId)?.blockingTakeId)
       const marks = [...(take?.tracks.find((t) => t.entityId === entityId)?.marks ?? [])].sort((a, b) => a.time - b.time)
       const i = marks.findIndex((m) => m.time === time && m.position.x === x && m.position.z === z)
       const warning = sc && e && i >= 0 ? placementWarning(sc, e, { position: marks[i]!.position, heading: arrivalHeading(marks, i, e.transform.rotationY), gait }) : undefined
@@ -868,7 +881,7 @@ async function execute(action: string, params: Params): Promise<unknown> {
       applyCurve(mark, handleParam(params), viaParam(params, mark.position.y))
       s.mutate('agent: camera mark', (doc) => {
         const scene = doc.scenes.find((sc) => sc.id === useStore.getState().sceneId)
-        const shot = scene?.shots.find((sh) => sh.id === useStore.getState().shotId)
+        const shot = shotIn(scene, useStore.getState().shotId)
         shot?.camera.marks.push(mark)
         delete shot?.camera.move // fork (shared-camera-moves): the path is no longer the move's
       })
@@ -1090,7 +1103,7 @@ async function execute(action: string, params: Params): Promise<unknown> {
       // Fork (fight-speed): the shot's fights re-solve in the fight worker (offThread re-runs this edit once they have).
       await offThread(() => s.mutate('agent: set shot', (doc) => {
         const scene = doc.scenes.find((sc) => sc.id === useStore.getState().sceneId)
-        const shot = scene?.shots.find((sh) => sh.id === useStore.getState().shotId)
+        const shot = shotIn(scene, useStore.getState().shotId)
         if (!shot) return
         const name = str(params, 'name')
         const duration = flt(params, 'duration')
@@ -1124,7 +1137,7 @@ async function execute(action: string, params: Params): Promise<unknown> {
       if (name) {
         st.mutate('agent: name shot', (doc) => {
           const scene = doc.scenes.find((sc) => sc.id === sceneId)
-          const shot = scene?.shots.find((sh) => sh.id === st.shotId)
+          const shot = shotIn(scene, st.shotId)
           if (shot) shot.name = name
         })
       }
@@ -1187,7 +1200,7 @@ async function execute(action: string, params: Params): Promise<unknown> {
       }
       s.mutate('agent: track subject', (doc) => {
         const scene = doc.scenes.find((sc) => sc.id === useStore.getState().sceneId)
-        const shot = scene?.shots.find((sh) => sh.id === useStore.getState().shotId)
+        const shot = shotIn(scene, useStore.getState().shotId)
         if (!shot) return
         if (entityId) shot.camera.trackEntityId = entityId
         else delete shot.camera.trackEntityId
@@ -1232,7 +1245,7 @@ async function execute(action: string, params: Params): Promise<unknown> {
       })
       s.mutate('agent: action preset', (doc) => {
         const sc = doc.scenes.find((x) => x.id === scene.id)
-        const sh = sc?.shots.find((x) => x.id === shot.id)
+        const sh = shotIn(sc, shot.id)
         const take = sc?.blocking.find((b) => b.id === sh?.blockingTakeId)
         if (!take) return
         let track = take.tracks.find((t) => t.entityId === entityId)
@@ -1484,7 +1497,7 @@ async function execute(action: string, params: Params): Promise<unknown> {
       let attached = false
       s.mutate('agent: set reference', (doc) => {
         const scene = doc.scenes.find((sc) => sc.id === useStore.getState().sceneId)
-        const shot = scene?.shots.find((sh) => sh.id === useStore.getState().shotId)
+        const shot = shotIn(scene, useStore.getState().shotId)
         if (!shot) return
         shot.referenceVideo = { path: imported.relativePath, opacity, mode, timeOffset: 0 }
         attached = true
@@ -1501,14 +1514,20 @@ async function execute(action: string, params: Params): Promise<unknown> {
       const shot = soundShot(str(params, 'shotId'))
       const folder = useStore.getState().projectFolder
       if (!folder) throw new Error('No project folder — save the project first.')
-      let path = normalizeProjectRelativePath(given)
-      if (path === null) path = (await window.blockout.importSound(folder, given)).relativePath
-      else {
+      // Fork: match importDramaAudio's rule — only treat explicit absolute paths as external imports.
+      const ABSOLUTE_SOUND_PATH = /^([A-Za-z]:|[\\/])/
+      let path: string
+      if (ABSOLUTE_SOUND_PATH.test(given)) {
+        path = (await window.blockout.importSound(folder, given)).relativePath
+      } else {
+        const normalized = normalizeProjectRelativePath(given)
+        if (normalized === null) throw new Error(`"${given}" is outside the project folder.`)
         try {
-          await window.blockout.readProjectFile(folder, path)
+          await window.blockout.readProjectFile(folder, normalized)
         } catch {
-          throw new Error(`"${path}" isn't in the project folder.`)
+          throw new Error(`"${normalized}" isn't in the project folder.`)
         }
+        path = normalized
       }
       const start = flt(params, 'start') ?? Math.round(useStore.getState().time * 100) / 100
       const clip = useStore.getState().addSound({
@@ -1844,10 +1863,8 @@ async function execute(action: string, params: Params): Promise<unknown> {
       requireDoc()
       const folder = useStore.getState().projectFolder
       if (!folder) throw new Error('save_project: this project has no folder yet — save it once from the app first.')
-      const json = currentProjectJson()
-      if (!json) throw new Error('No project open — create or open a project in the app first.')
-      await window.blockout.saveProject(folder, json)
-      useStore.getState().markSaved()
+      const res = await saveOpenProject()
+      if (!res.ok) throw new Error(res.error)
       return { saved: true }
     }
 
@@ -1878,10 +1895,12 @@ async function execute(action: string, params: Params): Promise<unknown> {
       if (labels !== 'on' && labels !== 'stillsOnly' && labels !== 'off') {
         throw new Error(`export_shot: labels must be on, stillsOnly or off (got "${labels}").`)
       }
+      const profile = BUILTIN_PROFILES.find((pr) => pr.id === profileId)!
       const p = params.passes && typeof params.passes === 'object' ? (params.passes as Params) : {}
       const passes = {
         clean: bool(p, 'clean') ?? true,
-        depth: bool(p, 'depth') ?? true,
+        // Fork: depth pass defaults on only for profiles that consume depthVideo.
+        depth: bool(p, 'depth') ?? profile.refModes.includes('depthVideo'),
         normal: bool(p, 'normal') ?? false
       }
       if (!passes.clean && !passes.depth && !passes.normal) {
@@ -1891,7 +1910,6 @@ async function execute(action: string, params: Params): Promise<unknown> {
       const shot = s.shot()
       const res = await exportShot({ profileId, passes, labels, resolution })
       if (!res.ok || !res.packagePath) throw new Error(res.error ?? 'export_shot failed.')
-      const profile = BUILTIN_PROFILES.find((pr) => pr.id === profileId)!
       return {
         packagePath: res.packagePath,
         relativePath: projectRelative(res.packagePath),
@@ -1955,7 +1973,16 @@ async function execute(action: string, params: Params): Promise<unknown> {
 
 /** Wire up control-invoke handling. Returns an unsubscribe for teardown. */
 export function registerControlHandler(): () => void {
-  return window.blockout.onControlInvoke((id, action, params) => {
+  const offCancel = window.blockout.onControlCancel((id) => {
+    if (activeExport?.id === id) {
+      useStore.getState().setExportProgress({ cancelRequested: true })
+    }
+  })
+  const offInvoke = window.blockout.onControlInvoke((id, action, params) => {
+    const tracksExport = action === 'export_shot' || action === 'export_scene_animatic'
+    if (tracksExport && !activeExport && !useStore.getState().exportProgress.running) {
+      activeExport = { id, action }
+    }
     void (async () => {
       let result: ControlResult
       try {
@@ -1963,8 +1990,14 @@ export function registerControlHandler(): () => void {
         result = { ok: true, data }
       } catch (e) {
         result = { ok: false, error: (e as Error).message }
+      } finally {
+        if (activeExport?.id === id) activeExport = null
       }
       window.blockout.controlResult(id, result)
     })()
   })
+  return () => {
+    offInvoke()
+    offCancel()
+  }
 }

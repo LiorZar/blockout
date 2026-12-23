@@ -381,9 +381,18 @@ input[type='color'] {
    and end 24px early (room for the last tick label and a mark at the end). */
 .timeline-content { position: relative; min-height: 100%; }
 .timeline-ruler-row {
-  position: sticky; top: 0; z-index: 4; padding: 0 24px 0 140px;
+  position: sticky; top: 0; z-index: 6; padding-right: 24px; display: flex;
   background: var(--bg-panel); border-bottom: 1px solid var(--border);
 }
+/* Fork (editing): the labels stay put while a zoomed timeline scrolls under them. */
+.timeline-corner { position: sticky; left: 0; z-index: 7; width: 140px; flex-shrink: 0; background: var(--bg-panel); border-right: 1px solid var(--border); }
+.timeline-ruler-row > .timeline-ruler { flex: 1; }
+.timeline-band {
+  position: absolute; z-index: 4; pointer-events: none;
+  background: rgba(245, 165, 36, 0.14); border: 1px solid var(--accent); border-radius: 2px;
+}
+.timeline-zoom { display: flex; gap: 4px; }
+.timeline-toolbar .btn.active { border-color: var(--accent); color: var(--accent); }
 .playhead-lanes {
   position: absolute; top: 0; bottom: 0; left: 140px; right: 24px; pointer-events: none; z-index: 3;
   overflow: clip; overflow-clip-margin: 6px;
@@ -396,6 +405,7 @@ input[type='color'] {
 }
 
 .timeline-track-label {
+  position: sticky; left: 0; z-index: 5; background: var(--bg-panel);
   width: 140px; flex-shrink: 0; display: flex; align-items: center; gap: 6px;
   padding: 0 10px; font-size: 11px; font-weight: 600; color: var(--text-dim);
   border-right: 1px solid var(--border); overflow: hidden; white-space: nowrap;
@@ -737,3 +747,15 @@ input[type='color'] {
     opacity: 0.45;
   }
 }
+
+/* Fork: the welcome screen's recent projects. */
+.recent-projects { width: min(560px, 90vw); max-height: 34vh; overflow-y: auto; text-align: left; }
+.recent-project { display: flex; border-bottom: 1px solid var(--border); }
+.recent-project button { background: transparent; border: none; color: var(--text); cursor: pointer; padding: 8px; }
+.recent-project > button:first-child { flex: 1; min-width: 0; display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) auto; gap: 12px; text-align: left; align-items: baseline; }
+.recent-project:hover { background: var(--bg-hover); }
+.recent-name { font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.recent-where { font-size: 11px; color: var(--text-faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; }
+.recent-when { font-size: 11px; color: var(--text-dim); }
+.recent-project .recent-forget { color: var(--text-faint); font-size: 11px; visibility: hidden; }
+.recent-project:hover .recent-forget, .recent-forget:focus-visible { visibility: visible; }

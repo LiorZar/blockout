@@ -125,10 +125,10 @@ export class StageEnvironment {
     this.group.add(this.dome)
 
     const groundMat = new THREE.MeshStandardMaterial({ color: 0x6c6a65, roughness: 1, metalness: 0 })
-    // Lose any depth tie to a kit floor at y = 0.
+    // Lose any depth tie to a kit floor at y = 0, and to the shadow-catcher over it (pushed back by 1 itself).
     groundMat.polygonOffset = true
-    groundMat.polygonOffsetFactor = 1
-    groundMat.polygonOffsetUnits = 1
+    groundMat.polygonOffsetFactor = 2
+    groundMat.polygonOffsetUnits = 2
     const u = this.groundUniforms
     groundMat.onBeforeCompile = (shader): void => {
       Object.assign(shader.uniforms, u)

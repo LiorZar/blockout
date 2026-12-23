@@ -8,6 +8,7 @@
 
 import { useEffect, useRef, useState } from 'react'
 import { useStore } from '../store'
+import { shotIn } from '@engine/shots' // fork: drafts too
 
 export function ReferenceUnderlay(): JSX.Element | null {
   const doc = useStore((s) => s.doc)
@@ -18,7 +19,7 @@ export function ReferenceUnderlay(): JSX.Element | null {
   const folder = useStore((s) => s.projectFolder)
 
   const scene = doc?.scenes.find((s) => s.id === sceneId)
-  const shot = scene?.shots.find((s) => s.id === shotId)
+  const shot = shotIn(scene, shotId)
   const ref = shot?.referenceVideo
 
   const videoRef = useRef<HTMLVideoElement>(null)
@@ -96,7 +97,7 @@ export function ReferenceControls(): JSX.Element | null {
   const [open, setOpen] = useState(false)
 
   const scene = doc?.scenes.find((s) => s.id === sceneId)
-  const shot = scene?.shots.find((s) => s.id === shotId)
+  const shot = shotIn(scene, shotId)
   if (!shot) return null
   const ref = shot.referenceVideo
 
@@ -109,7 +110,7 @@ export function ReferenceControls(): JSX.Element | null {
     const imported = await window.blockout.importReference(folder, file)
     mutate('attach reference', (doc) => {
       for (const sc of doc.scenes) {
-        const sh = sc.shots.find((x) => x.id === shot.id)
+        const sh = shotIn(sc, shot.id)
         if (sh) sh.referenceVideo = { path: imported.relativePath, opacity: 0.5, mode: 'ghost', timeOffset: 0 }
       }
     })
@@ -151,7 +152,7 @@ export function ReferenceControls(): JSX.Element | null {
               onChange={(e) =>
                 mutate('ref opacity', (doc) => {
                   for (const sc of doc.scenes) {
-                    const sh = sc.shots.find((x) => x.id === shot.id)
+                    const sh = shotIn(sc, shot.id)
                     if (sh?.referenceVideo) sh.referenceVideo.opacity = Number(e.target.value)
                   }
                 })
@@ -168,7 +169,7 @@ export function ReferenceControls(): JSX.Element | null {
                   onClick={() =>
                     mutate('ref mode', (doc) => {
                       for (const sc of doc.scenes) {
-                        const sh = sc.shots.find((x) => x.id === shot.id)
+                        const sh = shotIn(sc, shot.id)
                         if (sh?.referenceVideo) sh.referenceVideo.mode = m
                       }
                     })
@@ -190,7 +191,7 @@ export function ReferenceControls(): JSX.Element | null {
               onChange={(e) =>
                 mutate('ref offset', (doc) => {
                   for (const sc of doc.scenes) {
-                    const sh = sc.shots.find((x) => x.id === shot.id)
+                    const sh = shotIn(sc, shot.id)
                     if (sh?.referenceVideo) sh.referenceVideo.timeOffset = Number(e.target.value)
                   }
                 })
@@ -203,7 +204,7 @@ export function ReferenceControls(): JSX.Element | null {
             onClick={() => {
               mutate('remove reference', (doc) => {
                 for (const sc of doc.scenes) {
-                  const sh = sc.shots.find((x) => x.id === shot.id)
+                  const sh = shotIn(sc, shot.id)
                   if (sh) delete sh.referenceVideo
                 }
               })

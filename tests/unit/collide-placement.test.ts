@@ -41,7 +41,7 @@ describe('placement warnings', () => {
     let invoke: ((id: string, action: string, params: unknown) => void) | null = null
     const answers = new Map<string, (r: Answer) => void>()
     vi.stubGlobal('window', {
-      blockout: { onControlInvoke: (cb: typeof invoke) => ((invoke = cb), () => undefined), controlResult: (id: string, r: Answer) => answers.get(id)?.(r) }
+      blockout: { onControlCancel: () => () => undefined, onControlInvoke: (cb: typeof invoke) => ((invoke = cb), () => undefined), controlResult: (id: string, r: Answer) => answers.get(id)?.(r) }
     })
     const { registerControlHandler } = await import('@renderer/control/handler')
     off = registerControlHandler()

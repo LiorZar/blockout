@@ -1902,3 +1902,34 @@ Measured on a busy scene (14 walking bots, 100 marks each, 34 s; RTX 3070 Ti, D3
 - **Timeline** (`panels/playhead.tsx`, `Timeline.tsx`): only the playhead and the time follow `time`, on a layer of their own; lanes are memoised and skipped when scrolled away; the warnings are worked out 0.2 s after the last edit. The HUD, the Inspector's sections and the shot panel no longer re-render every frame.
 - **Clip files are parsed in a worker** (`mocap/clip-worker.ts`), so the first quarter of a minute no longer stutters.
 - Tests: `share`, `evaluator-cache`, `mark-field`, `overlay-cache`.
+
+## 2026-12-23 · No lost work: a close question, whole saves, drafts, one way to save
+
+- **Closing asks** (`main/close-guard.ts`, `App.tsx` `useCloseQuestion`): with unsaved work the window asks Save / Don't save / Cancel. A page that is busy is asked about too, a save that fails or takes too long keeps the window open, and a quit goes on after the answer (or is called off by Cancel). Skipped under `BLOCKOUT_SMOKE_DIR` unless `BLOCKOUT_CLOSE_GUARD=1`.
+- **Saving** (`main/atomic-write.ts`, `renderer/save.ts` `saveOpenProject`): project, autosave and presets are written beside the old file and renamed into place. The button, Ctrl+S, the close question and `save_project` share one save, which says when it failed; an edit made while it writes stays unsaved (`markSaved(doc)`). The autosave runs only with unsaved work.
+- **Drafts** (`engine/shots.ts` `shotIn`): the HUD, Deliver, the timeline, the inspector, the reference clip, the gizmo and the MCP edit an open draft; they used to find only shots, or change the shot a draft was copied from.
+- **Smaller**: Ctrl+Z / Ctrl+S with Caps Lock on; Ctrl+D copies turn, scale, build and model in one undo step (`duplicateEntities`); dragging a camera framed by shot words takes it over instead of snapping back; one running instance (not for a dev run or a run with its own config folder).
+- **Main process** (`main/security.ts`, `main/imports.ts`, `main/control.ts`): sandboxed page, no navigation or pop-ups, IPC only from the app's own page and only inside the project folders opened this session; scans and reference clips are checked by type; calls waiting on a closed or crashed window fail at once.
+- Tests: `save-and-drafts`, `close-guard`, `atomic-write`, `control-hardening`, `main-security-imports`, e2e `close-guard.spec.ts`.
+
+## 2026-12-23 · Clip quality, agent exports and the in-app model
+
+- **BT.709** (`main/export-args.ts`): clips are converted with the HD matrix and tagged. They used the SD one untagged, so an HD player or model read (200, 30, 30) as (213, 46, 28).
+- **Shadows** (`viewport/sun-fit.ts`): one 4096 map fitted to the set and the action (2048 over a fixed 50 × 50 m before): no more saw-tooth light along a room's ceiling. A set wider than that is covered round the action.
+- **Floors**: the shadow-catching plane is pushed behind a set floor at the same height; they fought over each pixel and striped it.
+- **Export speed**: a pass's frames are drawn once; twice only after something else has drawn. Pixels unchanged.
+- **Defaults**: new projects target MiniMax H3 Max; the depth pass is on by default only for targets that take a depth video; a 480p size.
+- **Agent exports** (`main/control.ts`, `main/mcp-http.ts`, `control/handler.ts`): an export whose caller has gone is cancelled, and a refusal names the running export and its frame. A scene animatic holds one lock over all its shots. ffmpeg never outlives a failed export.
+- **Reference analysis** (`main/analyze.ts`): `claude-opus-5-6`, a message for a cut-off or malformed answer, clips under a second.
+- Tests: `export-args`, `exporter-lifecycle`, `export-profiles-handler`, `analyze`, `view-fit`.
+
+## 2026-12-23 · Editing: a timeline that zooms, rooms you can see into
+
+- **Timeline** (`engine/marks.ts`, `panels/timeline-view.ts`, `Timeline.tsx`, `step.ts`): Ctrl + wheel or − / Fit / + zoom, down to single frames, with the lane names staying put and the view following the playhead; drags and scrubbing snap to frames, marks, sounds and the playhead (Snap, Alt for one drag); a box over empty lanes selects across them and a drag moves all selected marks in one undo step; Ctrl+C / Ctrl+V put marks at the playhead, one performer's onto another; ← → step a frame (Shift: a second), ↑ ↓ to the next mark, Home / End. A warning chip goes to its moment.
+- **180° check** (`engine/line-crossing.ts`): each cut is judged on the two people it shows, from the camera that films, instead of on the first two people of the scene. A set-up on the line itself is neutral.
+- **Inside** (`viewport/cutaway.ts`, HUD "Inside"): while the free view is aimed under a roof, the roof and near walls are cut from that view. The shot camera, the shadows and every export see the whole room; clicks and placing go through the cut.
+- **Labels** (`viewport/label-fit.ts`): a name label is at most 5.5% of the frame's height, also on stills.
+- **Welcome screen** (`main/recent.ts`): recent projects.
+- **Toolbar**: framings and the take loop open under "Framing" and "Takes"; one row instead of six.
+- A vehicle's speed-up or braking warning names the leg that jumps, not the slow one beside it.
+- Tests: `marks`, `line-crossing`, `view-fit`, `recent`, `evaluator-cache`, e2e `timeline-edit.spec.ts`, `view-tools.spec.ts`.

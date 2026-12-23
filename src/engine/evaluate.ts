@@ -10,7 +10,8 @@
  */
 
 import { assetSpec, entityHeight } from './assets'
-import { verticalFov } from './camera'
+import { ASPECT_RATIOS, verticalFov } from './camera'
+import { crossesLine } from './line-crossing'
 import { easedProgress, lerp, lerpAngle, smoothstep } from './easing'
 import { bodyLowY, posedMoveY } from './floor'
 import { clipPosition, clipStateAt } from './mocap/clip-marks'
@@ -18,7 +19,7 @@ import { loopPhaseAt } from './mocap/loop-phase'
 import { GAITS, checkSpeed, type SpeedVerdict } from './gaits'
 import { Path, headingOf } from './path'
 import { RIGS, RigNoise } from './rigs'
-import { RIG_TOP_SPEED, cameraMessage, topSpeedIssue, vehicleIssues, vehicleLimits, vehicleMessage } from './vehicle-speed'
+import { HALF_WINDOW, RIG_TOP_SPEED, cameraMessage, topSpeedIssue, vehicleIssues, vehicleLimits, vehicleMessage } from './vehicle-speed'
 import { solveShot, type ShotSpec, type ShotSubject, type SolvedShot } from './shot'
 import { evaluateShotTrack, shotTrackSegment } from './shot-track'
 import { applyHolds } from './weapons'
@@ -917,7 +918,14 @@ export class ShotEvaluator {
     const name = entity.label?.text || entity.name
     const noun = assetSpec(entity.assetId).promptNoun
     return vehicleIssues(at, 0, this.shot.duration, limits).map((issue) => {
-      const i = Math.max(0, legs.findIndex((l) => issue.t <= l.arriveTime + 1e-9))
+      let i = Math.max(0, legs.findIndex((l) => issue.t <= l.arriveTime + 1e-9))
+      if (issue.kind === 'accel' || issue.kind === 'brake') {
+        // Fork: speeding up or braking is measured over a window: the leg to fix is the fastest one in it, not the slow one beside it.
+        const pace = (l: Leg<ActorMark>): number => l.path.length / (l.arriveTime - l.departTime)
+        legs.forEach((l, k) => {
+          if (l.departTime < issue.t + HALF_WINDOW && l.arriveTime > issue.t - HALF_WINDOW && pace(l) > pace(legs[i]!)) i = k
+        })
+      }
       const leg = legs[i] ?? legs[legs.length - 1]!
       return {
         entityId: entity.id,
@@ -960,45 +968,31 @@ export class ShotEvaluator {
   }
 
   /**
-   * 180°-rule check: if consecutive camera marks sit on opposite sides of
-   * the axis of action (the line between the two principal people, sampled
-   * at each mark's time), the cut/move crosses the line and screen direction
-   * flips. Returns the mark indices (1-based) of each crossing.
+   * 180°-rule check: consecutive camera marks that show the same two people
+   * from opposite sides of the line between them (each at its mark's time), so
+   * screen direction flips. Fork: the two are the ones the marks frame
+   * (line-crossing.ts), not the first two of the scene, and the camera is the
+   * one that films (a shot-words mark solved, a mount, an aim lock). Returns
+   * the mark indices (1-based) of each crossing.
    */
   lineCrossings(): { fromMark: number; toMark: number }[] {
     const people = this.scene.entities.filter((e) => e.assetId.startsWith('person.'))
-    if (people.length < 2) return []
-    const a = people[0]!.id
-    const b = people[1]!.id
     const marks = [...this.shot.camera.marks].sort((x, y) => x.time - y.time)
-    if (marks.length < 2) return []
-
-    const sideAt = (camPos: V3, t: number): number => {
-      const pa = this.poseOf(a, t).position
-      const pb = this.poseOf(b, t).position
-      const axisX = pb.x - pa.x
-      const axisZ = pb.z - pa.z
-      if (axisX * axisX + axisZ * axisZ < 0.01) return 0 // subjects overlap
-      const relX = camPos.x - pa.x
-      const relZ = camPos.z - pa.z
-      const cross = axisX * relZ - axisZ * relX
-      return Math.abs(cross) < 0.2 ? 0 : Math.sign(cross)
-    }
-
-    const crossings: { fromMark: number; toMark: number }[] = []
-    let prevSide = 0
-    let prevIndex = 0
-    marks.forEach((mark, i) => {
-      const side = sideAt(mark.position, mark.time)
-      if (side !== 0) {
-        if (prevSide !== 0 && side !== prevSide) {
-          crossings.push({ fromMark: prevIndex + 1, toMark: i + 1 })
-        }
-        prevSide = side
-        prevIndex = i
+    if (people.length < 2 || marks.length < 2) return []
+    const setups = marks.map((mark) => {
+      const time = Math.min(Math.max(0, mark.time), this.shot.duration)
+      const states = this.trackStates(time, false)
+      const cam = this.evaluateCamera(time, states)
+      const at = new Map(states.map((st) => [st.entityId, st.position]))
+      return {
+        view: { position: cam.position, pan: cam.pan, tilt: cam.tilt, vfov: cam.vfov, hfov: 2 * Math.atan(Math.tan(cam.vfov / 2) * ASPECT_RATIOS[this.shot.aspect]) },
+        people: people.flatMap((e) => {
+          const position = at.get(e.id)
+          return position ? [{ id: e.id, position, height: entityHeight(e.assetId, e.transform.scale, e.params) }] : []
+        })
       }
     })
-    return crossings
+    return setups.slice(1).flatMap((to, i) => (crossesLine(setups[i]!, to) ? [{ fromMark: i + 1, toMark: i + 2 }] : []))
   }
 
   /** Path polylines for viewport/diagram rendering. */
