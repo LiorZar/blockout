@@ -2804,16 +2804,27 @@ export class SceneManager {
 
   /** Top-down blocking diagram camera + overlay paths forced visible. */
   renderTopDown(exportRenderer: THREE.WebGLRenderer, width: number, height: number, t = 0): void {
-    // Fit an ortho camera around everything interesting.
+    // Fit an ortho camera around the action (skip huge >80m distant horizon/backdrop meshes when action/local set exists).
     const box = new THREE.Box3()
-    for (const v of this.visuals.values()) box.expandByObject(v.root)
+    const allBox = new THREE.Box3()
+    const tmp = new THREE.Box3()
+    for (const v of this.visuals.values()) {
+      tmp.setFromObject(v.root)
+      if (tmp.isEmpty()) continue
+      allBox.union(tmp)
+      const sz = tmp.getSize(new THREE.Vector3())
+      const isHugeBackdrop = !v.entity.assetId.startsWith('person.') && Math.max(sz.x, sz.z) > 80
+      if (!isHugeBackdrop) box.union(tmp)
+    }
     for (const m of [...this.marks.bounded, this.paths.group]) box.expandByObject(m)
+    if (box.isEmpty()) box.copy(allBox)
     if (box.isEmpty()) box.set(new THREE.Vector3(-5, 0, -5), new THREE.Vector3(5, 2, 5))
     const center = box.getCenter(new THREE.Vector3())
     const size = box.getSize(new THREE.Vector3())
     const span = Math.max(size.x, size.z) * 0.65 + 2
-    const cam = new THREE.OrthographicCamera(-span, span, span * (height / width), -span * (height / width), 0.1, 200)
-    cam.position.set(center.x, 60, center.z)
+    const camY = Math.max(60, box.max.y + 40)
+    const cam = new THREE.OrthographicCamera(-span, span, span * (height / width), -span * (height / width), 0.1, camY + 140)
+    cam.position.set(center.x, camY, center.z)
     cam.up.set(0, 0, -1)
     cam.lookAt(center.x, 0, center.z)
 
