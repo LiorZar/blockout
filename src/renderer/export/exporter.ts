@@ -272,6 +272,18 @@ export async function renderStillPngForTest(t: number, width = 320, height = 180
   return canvasPng(canvas)
 }
 
+/** Read-only top-down blocking diagram PNG at playhead time `t` (never modifies camera marks). */
+export async function renderTopDownPngForTest(t: number, width = 960, height = 960): Promise<ArrayBuffer> {
+  await mocapReady()
+  const manager = getSceneManager()
+  if (!manager) throw new Error('no scene manager')
+  const { canvas, renderer } = getExportRenderer()
+  canvas.width = width
+  canvas.height = height
+  manager.renderTopDown(renderer, width, height, t)
+  return canvasPng(canvas)
+}
+
 /** Raw-pixel variant for the determinism diagnostic (fork: any pass, e.g. the depth pass of a skinned bot). */
 export function renderRawForTest(t: number, width = 320, height = 180, doubleRender = false, pass: RenderPass = 'clean'): number[] {
   const manager = getSceneManager()

@@ -1412,10 +1412,19 @@
   {
     "name": "screenshot",
     "title": "Look at the shot",
-    "description": "Capture the current viewport as a PNG image and return it. Use after staging or scrubbing to see what the shot looks like.",
+    "description": "Capture the current viewport as a PNG image and return it. Defaults to the shot camera view; pass view: \"topDown\" for a read-only overhead blocking diagram at the playhead without moving the camera.",
     "inputSchema": {
       "type": "object",
-      "properties": {},
+      "properties": {
+        "view": {
+          "type": "string",
+          "enum": [
+            "shot",
+            "topDown"
+          ],
+          "description": "Which view to render: \"shot\" (default, through the shot camera) or \"topDown\" (overhead blocking diagram with paths and marks)."
+        }
+      },
       "additionalProperties": false
     },
     "annotations": {

@@ -2803,7 +2803,7 @@ export class SceneManager {
   private drewLast: { renderer: THREE.WebGLRenderer; pass: RenderPass } | null = null
 
   /** Top-down blocking diagram camera + overlay paths forced visible. */
-  renderTopDown(exportRenderer: THREE.WebGLRenderer, width: number, height: number): void {
+  renderTopDown(exportRenderer: THREE.WebGLRenderer, width: number, height: number, t = 0): void {
     // Fit an ortho camera around everything interesting.
     const box = new THREE.Box3()
     for (const v of this.visuals.values()) box.expandByObject(v.root)
@@ -2817,7 +2817,7 @@ export class SceneManager {
     cam.up.set(0, 0, -1)
     cam.lookAt(center.x, 0, center.z)
 
-    this.applyTime(0)
+    this.applyTime(t)
     const overlayWas = this.overlay.visible
     const camBodyWas = this.cameraBody.visible
     const scansWas = this.scansGroup.visible

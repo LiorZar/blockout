@@ -572,6 +572,10 @@ function writeCoverage(scene: Scene, shot: Shot, fight: FightDoc, report: FightS
   if (mode === 'follow') {
     cam.rig = 'handheld'
     cam.rigIntensity = 0.4
+  } else if (cam.rig === 'handheld') {
+    // Switching away from follow restores sticks so handheld doesn't stay stuck on static/cut coverage.
+    cam.rig = 'sticks'
+    cam.rigIntensity = 0
   }
   return cam.marks.length
 }

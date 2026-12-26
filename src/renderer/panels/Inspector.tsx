@@ -44,6 +44,8 @@ import { clipMotionPresets, motionClip, motionRun, playsClips, seatSpots } from 
 import { mocapClip, mocapClipIds } from '@engine/mocap/clip'
 import { isMocapAsset } from '@engine/mocap/registry'
 import { customAnimList, useCustomAnimsVersion } from '../viewport/custom-anim'
+import { applyMotionSketchIn, getMotionSketchIn } from '../motion-sketch-store'
+import type { MarkClip } from '@engine/types'
 import { ShotLockNote, ShotPanel } from './ShotPanel'
 
 const clamp = (v: number, lo: number, hi: number): number => Math.min(Math.max(v, lo), hi)
@@ -175,25 +177,150 @@ function AnimateTab({ scene, shot }: { scene: Scene; shot: Shot }): JSX.Element 
           <MotionPresetsSection scene={scene} shot={shot} entity={entity} />
         )}
         <ActionPresetsSection scene={scene} shot={shot} entity={entity} />
+        <MotionSketchSection scene={scene} shot={shot} focusEntityIds={[entity.id]} />
       </div>
     )
   }
 
   if (selection?.kind === 'entities') {
-    return <GroupAnimateSection entityIds={selection.entityIds} />
+    return (
+      <div>
+        <GroupAnimateSection entityIds={selection.entityIds} />
+        <MotionSketchSection scene={scene} shot={shot} focusEntityIds={selection.entityIds} />
+      </div>
+    )
+  }
+
+  return (
+    <div>
+      <div className="panel-section">
+        <div className="panel-title">✨ Animate</div>
+        <p style={{ color: 'var(--text-dim)', fontSize: 12, lineHeight: 1.6 }}>
+          Select a <b>character</b> to give them a fight move, a dance, a sit-down, a drink — or a{' '}
+          <b>vehicle/prop</b> for takeoffs, chases, and falls.
+          <br />
+          <br />
+          ⇧-click <b>several performers</b> (or stage a Sequence from the Library) and this tab
+          restyles the whole group at once — swap the dance style, change everyone&apos;s move.
+        </p>
+      </div>
+      <MotionSketchSection scene={scene} shot={shot} />
+    </div>
+  )
+}
+
+/**
+ * Fork (hybrid motion sketch): in-app JSON v1 exporter/importer so Lior can
+ * copy tracks out to an editor or paste edited Motion Sketch JSON right back
+ * into the shot in one undo step.
+ */
+function MotionSketchSection({
+  scene,
+  shot,
+  focusEntityIds
+}: {
+  scene: Scene
+  shot: Shot
+  focusEntityIds?: string[]
+}): JSX.Element {
+  const toast = useStore((s) => s.toast)
+  const [text, setText] = useState('')
+  const [error, setError] = useState<string | null>(null)
+  const [includeCamera, setIncludeCamera] = useState(false)
+
+  const sketchApi = () => ({
+    scene: () => useStore.getState().scene(),
+    sceneId: scene.id,
+    mutate: (label: string, fn: (doc: ProjectDoc) => void) =>
+      useStore.getState().mutate(label, fn, { coalesce: false })
+  })
+
+  const onExport = (): void => {
+    setError(null)
+    try {
+      const sketch = getMotionSketchIn(sketchApi(), shot.id, {
+        ...(focusEntityIds && focusEntityIds.length > 0 ? { entityIds: focusEntityIds } : {}),
+        includeCamera
+      })
+      const json = JSON.stringify(sketch, null, 2)
+      setText(json)
+      void navigator.clipboard?.writeText(json).catch(() => undefined)
+      toast(
+        `Copied Motion Sketch (${sketch.tracks.length} track${sketch.tracks.length === 1 ? '' : 's'}).`,
+        'success'
+      )
+    } catch (e) {
+      setError((e as Error).message)
+    }
+  }
+
+  const onApply = (): void => {
+    setError(null)
+    if (!text.trim()) {
+      setError('Paste MotionSketchV1 JSON first (or click Export / Copy JSON).')
+      return
+    }
+    try {
+      const entityClips = new Map<string, ReadonlySet<string>>()
+      for (const e of scene.entities) {
+        if (!e.assetId.startsWith('custom.')) continue
+        const list = customAnimList(e.id)
+        if (list.length > 0) entityClips.set(e.id, new Set(list.map((c) => c.name)))
+      }
+      const res = applyMotionSketchIn(sketchApi(), shot.id, text, { entityClips })
+      const sel = useStore.getState().selection
+      if (sel?.kind === 'mark' || sel?.kind === 'marks') useStore.getState().setSelection(null)
+      toast(
+        `Applied Motion Sketch: ${res.tracksUpdated} track${res.tracksUpdated === 1 ? '' : 's'}, ${res.marksWritten} mark${res.marksWritten === 1 ? '' : 's'}.`,
+        'success'
+      )
+    } catch (e) {
+      setError((e as Error).message)
+    }
   }
 
   return (
     <div className="panel-section">
-      <div className="panel-title">✨ Animate</div>
-      <p style={{ color: 'var(--text-dim)', fontSize: 12, lineHeight: 1.6 }}>
-        Select a <b>character</b> to give them a fight move, a dance, a sit-down, a drink — or a{' '}
-        <b>vehicle/prop</b> for takeoffs, chases, and falls.
-        <br />
-        <br />
-        ⇧-click <b>several performers</b> (or stage a Sequence from the Library) and this tab
-        restyles the whole group at once — swap the dance style, change everyone&apos;s move.
+      <div className="panel-title">Motion Sketch JSON</div>
+      <p style={{ color: 'var(--text-faint)', fontSize: 11, lineHeight: 1.4, marginBottom: 6 }}>
+        Round-trip hybrid Mixamo clips + custom keyframe poses (degrees) in one undo step.
       </p>
+      <div className="field" style={{ marginBottom: 6 }}>
+        <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', fontSize: 11 }}>
+          <input
+            type="checkbox"
+            checked={includeCamera}
+            onChange={(e) => setIncludeCamera(e.target.checked)}
+            style={{ width: 'auto' }}
+          />
+          Include camera marks
+        </label>
+      </div>
+      <div className="field-row" style={{ gap: 6, marginBottom: 6 }}>
+        <button className="btn small" style={{ flex: 1 }} onClick={onExport}>
+          Export / Copy JSON
+        </button>
+        <button className="btn small primary" style={{ flex: 1 }} onClick={onApply}>
+          Apply JSON
+        </button>
+      </div>
+      <textarea
+        rows={6}
+        placeholder='Click "Export / Copy JSON" or paste MotionSketchV1 JSON here…'
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+        style={{
+          width: '100%',
+          fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
+          fontSize: 10.5,
+          resize: 'vertical'
+        }}
+      />
+      {error && (
+        <p style={{ color: '#f87171', fontSize: 11, marginTop: 6, marginBottom: 0 }}>
+          {error}
+        </p>
+      )}
     </div>
   )
 }
@@ -2699,6 +2826,16 @@ function PoseSection({
   )
 }
 
+interface CopiedMarkPose {
+  joints?: Record<string, number>
+  clip?: MarkClip
+  arriveHeading?: number
+  lockFacing?: boolean
+  posedMove?: boolean
+}
+
+let copiedMarkPose: CopiedMarkPose | null = null
+
 /**
  * Pose at a mark: joint offsets held at this mark and interpolated between
  * marks by the evaluator — keyframed limb choreography (fights, dances, flips),
@@ -2713,11 +2850,44 @@ function MarkPoseSection({
   entity: Entity | null
   editMark: (label: string, fn: (m: CameraMark | ActorMark) => void) => void
 }): JSX.Element {
+  const toast = useStore((s) => s.toast)
+  const [, bumpPaste] = useState(0)
   const hasPose = Object.values(mark.joints ?? {}).some((v) => v !== 0)
   const showHands =
     (entity ? isMocapAsset(entity.assetId) : false) ||
     mark.joints?.handL !== undefined ||
     mark.joints?.handR !== undefined
+
+  const onCopyPose = (): void => {
+    copiedMarkPose = {
+      ...(mark.joints ? { joints: { ...mark.joints } } : {}),
+      ...(mark.clip ? { clip: { ...mark.clip } } : {}),
+      ...(mark.arriveHeading !== undefined ? { arriveHeading: mark.arriveHeading } : {}),
+      ...(mark.lockFacing ? { lockFacing: true } : {}),
+      ...(mark.posedMove ? { posedMove: true } : {})
+    }
+    bumpPaste((n) => n + 1)
+    toast('Copied pose from mark.', 'info')
+  }
+
+  const onPastePose = (): void => {
+    if (!copiedMarkPose) return
+    const src = copiedMarkPose
+    editMark('paste mark pose', (m) => {
+      const am = m as ActorMark
+      if (src.joints && Object.keys(src.joints).length > 0) am.joints = { ...src.joints }
+      else delete am.joints
+      if (src.clip) am.clip = { ...src.clip }
+      else delete am.clip
+      if (src.arriveHeading !== undefined) am.arriveHeading = src.arriveHeading
+      else delete am.arriveHeading
+      if (src.lockFacing) am.lockFacing = true
+      else delete am.lockFacing
+      if (src.posedMove) am.posedMove = true
+      else delete am.posedMove
+    })
+    toast('Pasted pose onto mark.', 'success')
+  }
 
   const renderJointSlider = (j: { key: string; label: string; range: number; sign?: -1 }) => {
     const rad = mark.joints?.[j.key] ?? 0
@@ -2749,6 +2919,14 @@ function MarkPoseSection({
   return (
     <div className="panel-section">
       <div className="panel-title">Pose at this mark</div>
+      <div className="field-row" style={{ gap: 6, marginBottom: 8 }}>
+        <button className="btn small" style={{ flex: 1 }} onClick={onCopyPose}>
+          Copy pose
+        </button>
+        <button className="btn small" style={{ flex: 1 }} disabled={!copiedMarkPose} onClick={onPastePose}>
+          Paste pose
+        </button>
+      </div>
       <p style={{ color: 'var(--text-faint)', fontSize: 11, lineHeight: 1.4, marginBottom: 8 }}>
         Limbs blend from the previous mark's pose to this one while travelling — or overlay on top
         of the selected Mixamo clip.

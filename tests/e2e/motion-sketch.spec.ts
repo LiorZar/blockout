@@ -151,10 +151,18 @@ test('hybrid airborne flip via add_actor_mark, update_mark, get/apply_motion_ske
   expect(apexState.y).toBeCloseTo(1.8, 2)
   expect(apexState.rootX).toBeCloseTo(Math.PI, 2)
 
-  // Verify screenshot renders cleanly
-  const shotPng = await rpc<{ imageBase64: string }>('screenshot', {})
+  // Verify both shot and read-only topDown screenshots render cleanly without changing camera marks
+  const camMarksBefore = (await rpc<unknown[]>('list_marks', { lane: 'camera' })).data!
+  const shotPng = await rpc<{ imageBase64: string; view: string }>('screenshot', {})
   expect(shotPng.ok, shotPng.error).toBe(true)
+  expect(shotPng.data?.view).toBe('shot')
   expect((shotPng.data?.imageBase64.length ?? 0)).toBeGreaterThan(1000)
+
+  const topPng = await rpc<{ imageBase64: string; view: string }>('screenshot', { view: 'topDown' })
+  expect(topPng.ok, topPng.error).toBe(true)
+  expect(topPng.data?.view).toBe('topDown')
+  expect((topPng.data?.imageBase64.length ?? 0)).toBeGreaterThan(1000)
+  expect((await rpc<unknown[]>('list_marks', { lane: 'camera' })).data!).toEqual(camMarksBefore)
 
   // Select the apex mark in the store and verify new Inspector controls render & work
   await page.evaluate(
@@ -168,6 +176,30 @@ test('hybrid airborne flip via add_actor_mark, update_mark, get/apply_motion_ske
   await expect(page.getByText('Override heading (°)')).toBeVisible()
   await expect(page.getByText(/Body flip forward \(180°\)/)).toBeVisible()
   await expect(page.getByText(/L arm twist \(45°\)/)).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Copy pose' })).toBeVisible()
+
+  // Copy pose from apex mark and paste onto start mark
+  await page.getByRole('button', { name: 'Copy pose' }).click()
+  const startMarkId = m0.data!.markId
+  await page.evaluate(
+    ({ eid, mid }) => {
+      ;(window as any).__blockout.store.getState().setSelection({ kind: 'mark', entityId: eid, markId: mid })
+    },
+    { eid: agathaId, mid: startMarkId }
+  )
+  await page.getByRole('button', { name: 'Paste pose' }).click()
+  const afterPaste = (await rpc<{ id: string; jointsDeg?: Record<string, number> }[]>('list_marks', { lane: agathaId })).data!
+  expect(afterPaste.find((m) => m.id === startMarkId)?.jointsDeg?.rootX).toBe(180)
+  // Undo paste so subsequent assertions stay clean
+  await page.evaluate(() => (window as any).__blockout.store.getState().undo())
+
+  // Re-select apex mark for Posed move toggle check
+  await page.evaluate(
+    ({ eid, mid }) => {
+      ;(window as any).__blockout.store.getState().setSelection({ kind: 'mark', entityId: eid, markId: mid })
+    },
+    { eid: agathaId, mid: apexMarkId }
+  )
 
   // Toggle Posed move checkbox in Inspector and confirm document updates
   const posedCheckbox = page.locator('label', { hasText: 'Posed move' }).locator('input[type="checkbox"]')
@@ -183,4 +215,13 @@ test('hybrid airborne flip via add_actor_mark, update_mark, get/apply_motion_ske
   })
   const afterUndo = (await rpc<{ id: string }[]>('list_marks', { lane: agathaId })).data!
   expect(afterUndo.length).toBe(2)
+
+  // Verify Animate tab's in-app Motion Sketch JSON exporter/applier works end-to-end
+  await page.getByRole('button', { name: 'Animate' }).click()
+  await expect(page.getByText('Motion Sketch JSON')).toBeVisible()
+  await page.getByRole('button', { name: 'Export / Copy JSON' }).click()
+  const area = page.locator('textarea')
+  await expect(area).toHaveValue(/"version": 1/)
+  await page.getByRole('button', { name: 'Apply JSON' }).click()
+  await expect(page.getByText(/Applied Motion Sketch:/)).toBeVisible()
 })

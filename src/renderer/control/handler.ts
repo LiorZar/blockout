@@ -31,6 +31,7 @@ import { RIGS } from '@engine/rigs'
 import { GAITS } from '@engine/gaits'
 import {
   renderStillPngForTest,
+  renderTopDownPngForTest,
   exportShot,
   exportStillAtPlayhead,
   exportContactSheet,
@@ -1594,12 +1595,18 @@ async function execute(action: string, params: Params): Promise<unknown> {
 
     case 'screenshot': {
       requireDoc()
-      // Rendered through the SHOT camera at the playhead — what will export.
-      const png = await renderStillPngForTest(useStore.getState().time, 960, 540)
+      const view = str(params, 'view') ?? 'shot'
+      if (view !== 'shot' && view !== 'topDown') {
+        throw new Error(`screenshot: view must be "shot" or "topDown" (got "${view}").`)
+      }
+      const png =
+        view === 'topDown'
+          ? await renderTopDownPngForTest(useStore.getState().time, 960, 960)
+          : await renderStillPngForTest(useStore.getState().time, 960, 540)
       let binary = ''
       const bytes = new Uint8Array(png)
       for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]!)
-      return { imageBase64: btoa(binary) }
+      return { imageBase64: btoa(binary), view }
     }
 
     case 'set_reference': {
