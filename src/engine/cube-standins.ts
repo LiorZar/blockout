@@ -135,9 +135,12 @@ export function cubeStandInSize(
   if (e.assetId.startsWith('person.')) {
     const dims = personDims(e.assetId, e.params)
     const h = dims.H * scale
-    const w = Math.max(0.38, dims.bodyW * 1.48) * scale
-    const d = Math.max(0.24, w * 0.62) * scale
-    return [round4(w), round4(h), round4(d)]
+    // Use anatomical shoulder span (2 * shoulderX + deltoid margin) rather than raw
+    // skin-mesh bodyW, which flared tunics/cloaks inflate into overly wide slabs.
+    const rawW = dims.shoulderX * 2 + dims.H * 0.08
+    const baseW = Math.min(dims.H * 0.42, Math.max(0.36, rawW))
+    const baseD = Math.min(dims.H * 0.26, Math.max(0.24, baseW * 0.62))
+    return [round4(baseW * scale), round4(h), round4(baseD * scale)]
   }
   const h = Math.max(0.25, entityHeight(e.assetId, scale, e.params))
   const spec = assetSpec(e.assetId)

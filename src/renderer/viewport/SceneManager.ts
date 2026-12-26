@@ -600,8 +600,9 @@ export class SceneManager {
         bodyObj.visible = true
         if (bodyObj.parent !== visual.root) visual.root.add(bodyObj)
       }
-      if (visual.entity.heldBy) {
-        visual.root.visible = !(active && byId.has(visual.entity.heldBy.entityId))
+      const parentId = visual.entity.heldBy?.entityId ?? visual.entity.attachedTo
+      if (parentId) {
+        visual.root.visible = !(active && byId.has(parentId))
       }
     }
   }
