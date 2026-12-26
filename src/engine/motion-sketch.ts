@@ -117,8 +117,10 @@ export interface GetMotionSketchOptions {
 }
 
 export interface ApplyMotionSketchOptions {
-  /** Override known clip IDs for validation (defaults to currently loaded `mocapClipIds()`). */
+  /** Override known Mixamo clip IDs for validation (defaults to currently loaded `mocapClipIds()`). */
   knownClips?: ReadonlySet<string>
+  /** Optional per-entity clip sets for `custom.*` entities with embedded glTF animations. */
+  entityClips?: ReadonlyMap<string, ReadonlySet<string>>
 }
 
 export interface ApplyMotionSketchResult {
@@ -404,7 +406,7 @@ export function applyMotionSketch(
 
   const win = parseWindow(raw.window)
   const knownClips = opts?.knownClips ?? new Set(mocapClipIds())
-  const entityIds = new Set(scene.entities.map((e) => e.id))
+  const entitiesById = new Map(scene.entities.map((e) => [e.id, e]))
   const warnings: string[] = []
 
   // 1. Validate every track and mark upfront before writing anything.
@@ -417,9 +419,13 @@ export function applyMotionSketch(
       throw new Error(`tracks[${ti}] must be an object { entityId, marks }.`)
     }
     const tr = tRaw as Record<string, unknown>
-    if (typeof tr.entityId !== 'string' || !entityIds.has(tr.entityId)) {
+    if (typeof tr.entityId !== 'string' || !entitiesById.has(tr.entityId)) {
       throw new Error(`tracks[${ti}]: unknown entityId "${String(tr.entityId ?? '')}".`)
     }
+    const entity = entitiesById.get(tr.entityId)!
+    const trackClips = entity.assetId.startsWith('custom.')
+      ? opts?.entityClips?.get(tr.entityId)
+      : knownClips
     if (seenEntities.has(tr.entityId)) {
       throw new Error(`tracks[${ti}]: duplicate entityId "${tr.entityId}".`)
     }
@@ -480,7 +486,7 @@ export function applyMotionSketch(
       const joints = resolveJointsParam(m.joints, m.jointsDeg, `${ctx}.joints`)
       let clip: MarkClip | undefined
       if (m.clip !== undefined && m.clip !== null) {
-        clip = validateMarkClip(m.clip, knownClips, `${ctx}.clip`)
+        clip = validateMarkClip(m.clip, trackClips, `${ctx}.clip`)
       }
 
       let via: V3[] | undefined

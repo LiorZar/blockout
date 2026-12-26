@@ -62,6 +62,7 @@ import { arrivalHeading, collisionSet, placementWarning } from '../collision-set
 import { dramaMetricsAsync, dramaResult, type DramaStoreApi } from '../drama-store'
 import { applyFloorPlanIn, getFloorPlanIn } from '../floor-plan-store'
 import { applyMotionSketchIn, getMotionSketchIn } from '../motion-sketch-store'
+import { customAnimList } from '../viewport/custom-anim'
 import { shotSounds } from '@engine/sound' // fork (sound)
 import { normalizeProjectRelativePath } from '../../shared/portable-paths'
 import { getSoundPlayer } from '../sound/player'
@@ -194,6 +195,7 @@ function activeTake(scene: Scene | null | undefined, shot: Shot | null | undefin
 
 function entitySummary(e: Entity, take: Take | undefined, at?: V3): unknown {
   const p = at ?? e.transform.position
+  const embedded = e.assetId.startsWith('custom.') ? customAnimList(e.id) : []
   return {
     id: e.id,
     name: e.name,
@@ -211,6 +213,8 @@ function entitySummary(e: Entity, take: Take | undefined, at?: V3): unknown {
     noShadow: e.noShadow === true || undefined,
     glow: typeof e.glow === 'number' ? e.glow : undefined,
     additive: e.additive === true || undefined,
+    anim: typeof e.params?.anim === 'string' && e.params.anim ? e.params.anim : undefined,
+    embeddedClips: embedded.length > 0 ? embedded : undefined,
     attachedTo: e.attachedTo,
     heldBy: e.heldBy ? { entityId: e.heldBy.entityId, hand: e.heldBy.hand } : undefined,
     markCount: take?.tracks.find((t) => t.entityId === e.id)?.marks.length ?? 0
@@ -892,8 +896,14 @@ async function execute(action: string, params: Params): Promise<unknown> {
       const joints = resolveJointsParam(params.joints, params.jointsDeg, 'add_actor_mark: joints')
       let clip = undefined as ActorMark['clip']
       if (params.clip !== undefined && params.clip !== null) {
-        await allCastReady()
-        clip = validateMarkClip(params.clip, new Set(mocapClipIds()), 'add_actor_mark: clip')
+        const targetEnt = s.scene()?.entities.find((en) => en.id === entityId)
+        if (targetEnt?.assetId.startsWith('custom.')) {
+          const embedded = new Set(customAnimList(entityId).map((c) => c.name))
+          clip = validateMarkClip(params.clip, embedded, 'add_actor_mark: clip')
+        } else {
+          await allCastReady()
+          clip = validateMarkClip(params.clip, new Set(mocapClipIds()), 'add_actor_mark: clip')
+        }
       }
       const handle = handleParam(params)
       const via = viaParam(params, y)
@@ -1146,7 +1156,13 @@ async function execute(action: string, params: Params): Promise<unknown> {
       if (params.sketch === undefined) throw new Error('apply_motion_sketch: sketch is required.')
       await allCastReady()
       const shotId = str(params, 'shotId') ?? s.shotId
-      const applied = applyMotionSketchIn(floorPlanApi(), shotId, params.sketch)
+      const entityClips = new Map<string, ReadonlySet<string>>()
+      for (const e of s.scene()?.entities ?? []) {
+        if (!e.assetId.startsWith('custom.')) continue
+        const list = customAnimList(e.id)
+        if (list.length > 0) entityClips.set(e.id, new Set(list.map((c) => c.name)))
+      }
+      const applied = applyMotionSketchIn(floorPlanApi(), shotId, params.sketch, { entityClips })
       const sel = useStore.getState().selection
       if (sel?.kind === 'mark' || sel?.kind === 'marks') useStore.getState().setSelection(null)
       return applied
@@ -1775,6 +1791,10 @@ async function execute(action: string, params: Params): Promise<unknown> {
           if (glow !== rawGlow) notes.push(`glow ${rawGlow} clamped to ${glow} (0.1–10; 0 clears).`)
         }
       }
+      const anim = str(params, 'anim')
+      const animLoop = bool(params, 'animLoop')
+      const animRate = flt(params, 'animRate')
+      const animOffset = flt(params, 'animOffset')
       const used = (s.scene()?.entities ?? [])
         .filter((e) => e.id !== entityId && e.label?.text)
         .map((e) => e.label!.color)
@@ -1802,6 +1822,16 @@ async function execute(action: string, params: Params): Promise<unknown> {
         else if (additive === false) delete e.additive
         if (glow === null) delete e.glow
         else if (glow !== undefined) e.glow = glow
+        if (anim !== undefined || animLoop !== undefined || animRate !== undefined || animOffset !== undefined) {
+          e.params = { ...(e.params ?? {}) }
+          if (anim !== undefined) {
+            if (anim.trim() === '') delete e.params.anim
+            else e.params.anim = anim.trim()
+          }
+          if (animLoop !== undefined) e.params.animLoop = animLoop ? 1 : 0
+          if (animRate !== undefined) e.params.animRate = clamp(animRate, -10, 10)
+          if (animOffset !== undefined) e.params.animOffset = animOffset
+        }
       })
       const st = useStore.getState()
       const e = st.scene()?.entities.find((en) => en.id === entityId)
@@ -1881,8 +1911,14 @@ async function execute(action: string, params: Params): Promise<unknown> {
       if (params.clip !== undefined) {
         if (params.clip === null) clipPatch = null
         else {
-          await allCastReady()
-          clipPatch = validateMarkClip(params.clip, new Set(mocapClipIds()), 'update_mark: clip')
+          const targetEnt = scene0.entities.find((en) => en.id === laneId)
+          if (targetEnt?.assetId.startsWith('custom.')) {
+            const embedded = new Set(customAnimList(laneId).map((c) => c.name))
+            clipPatch = validateMarkClip(params.clip, embedded, 'update_mark: clip')
+          } else {
+            await allCastReady()
+            clipPatch = validateMarkClip(params.clip, new Set(mocapClipIds()), 'update_mark: clip')
+          }
         }
       }
       // Fork: a shot-words mark is re-solved every frame, so its pose only takes an edit after release: true.

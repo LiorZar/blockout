@@ -1742,6 +1742,22 @@
         "additive": {
           "type": "boolean",
           "description": "Custom GLB effects: true renders with additive light blending and depthWrite off (implies unlit + noShadow; ideal for energy/lightning/aura meshes)."
+        },
+        "anim": {
+          "type": "string",
+          "description": "Animated custom.* GLB: name of an embedded glTF AnimationClip to play deterministically from state(t) (empty string clears back to rest pose; get_state lists embeddedClips)."
+        },
+        "animLoop": {
+          "type": "boolean",
+          "description": "Animated custom.* GLB: true loops the embedded clip (default true), false clamps at the final frame."
+        },
+        "animRate": {
+          "type": "number",
+          "description": "Animated custom.* GLB: playback speed multiplier (-10..10, default 1)."
+        },
+        "animOffset": {
+          "type": "number",
+          "description": "Animated custom.* GLB: shot start offset in seconds (default 0)."
         }
       },
       "required": [

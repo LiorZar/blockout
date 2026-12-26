@@ -581,12 +581,19 @@ export class ShotEvaluator {
       // keyframe to keyframe, so a body folding onto the floor never dips through it.
       const from = posed ? locked?.from : undefined
       const to = posed ? locked?.to : undefined
-      // Fork: mocap clip marks (mocap/clip-marks.ts): the clip a bot plays, its root travel and floor line.
+      // Fork: mocap clip marks (mocap/clip-marks.ts): the clip a bot plays, its root travel and floor line;
+      // custom.* entities also carry ClipState so embedded glTF AnimationClips play deterministically.
       const u = r.leg ? easedProgress(r.legProgress, r.leg.from.easeOut, r.leg.to.easeIn) : 0
-      const clip = entity.assetId.startsWith('person.') ? clipStateAt(r, time, u, entity, this.footwork ? legs : undefined, drama) : undefined
-      const position = clip
+      const isPerson = entity.assetId.startsWith('person.')
+      const isCustom = entity.assetId.startsWith('custom.')
+      const clip = isPerson
+        ? clipStateAt(r, time, u, entity, this.footwork ? legs : undefined, drama)
+        : isCustom
+          ? clipStateAt(r, time, u)
+          : undefined
+      const position = isPerson && clip
         ? clipPosition(entity, r, u, heading, r.position, clip)
-        : grounded && from?.joints && to?.joints && entity.assetId.startsWith('person.')
+        : grounded && from?.joints && to?.joints && isPerson
           ? {
               ...r.position,
               y: posedMoveY(

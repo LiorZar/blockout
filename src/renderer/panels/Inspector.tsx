@@ -43,6 +43,7 @@ import { assetListed, useMocapLoaded } from '../mocap/library'
 import { clipMotionPresets, motionClip, motionRun, playsClips, seatSpots } from '@engine/mocap/library-clips'
 import { mocapClip, mocapClipIds } from '@engine/mocap/clip'
 import { isMocapAsset } from '@engine/mocap/registry'
+import { customAnimList, useCustomAnimsVersion } from '../viewport/custom-anim'
 import { ShotLockNote, ShotPanel } from './ShotPanel'
 
 const clamp = (v: number, lo: number, hi: number): number => Math.min(Math.max(v, lo), hi)
@@ -842,6 +843,7 @@ function EntityInspector({
       </div>
 
       {isPerson && <PoseSection entity={entity} editEntity={editEntity} />}
+      {entity.assetId.startsWith('custom.') && <CustomAnimSection entity={entity} editEntity={editEntity} />}
 
       {weaponSpec(entity.assetId) && <HeldBySection scene={scene} entity={entity} />}
       {canHoldWeapons(entity.assetId) && <ArmSection scene={scene} entity={entity} />}
@@ -2143,8 +2145,8 @@ function MarkInspector({
         </div>
       )}
 
-      {actorMark && ((actorEntity ? isMocapAsset(actorEntity.assetId) : false) || Boolean(actorMark.clip)) && (
-        <MarkClipSection mark={actorMark} editMark={editMark} />
+      {actorMark && (
+        <MarkClipSection mark={actorMark} entity={actorEntity} editMark={editMark} />
       )}
 
       {actorMark && (
@@ -2338,23 +2340,140 @@ const HAND_JOINTS: { key: 'handL' | 'handR'; label: string }[] = [
 
 const DEG = 180 / Math.PI
 
-function MarkClipSection({
-  mark,
-  editMark
+function CustomAnimSection({
+  entity,
+  editEntity
 }: {
-  mark: ActorMark
-  editMark: (label: string, fn: (m: CameraMark | ActorMark) => void) => void
-}): JSX.Element {
-  useMocapLoaded()
-  const clipIds = mocapClipIds().sort()
-  const currentId = mark.clip?.id ?? ''
-  const options = currentId && !clipIds.includes(currentId) ? [currentId, ...clipIds] : clipIds
+  entity: Entity
+  editEntity: (label: string, fn: (e: Entity) => void) => void
+}): JSX.Element | null {
+  useCustomAnimsVersion()
+  const clips = customAnimList(entity.id)
+  if (clips.length === 0) return null
+  const current = typeof entity.params?.anim === 'string' ? entity.params.anim : ''
+  const loop = entity.params?.animLoop !== 0
+  const rate = typeof entity.params?.animRate === 'number' ? entity.params.animRate : 1
+  const offset = typeof entity.params?.animOffset === 'number' ? entity.params.animOffset : 0
 
   return (
     <div className="panel-section">
-      <div className="panel-title">Mixamo clip</div>
+      <div className="panel-title">Embedded Animation (glTF)</div>
       <div className="field">
-        <label>Clip (joint sliders below overlay on top)</label>
+        <label>Default clip (overridden by mark clips)</label>
+        <select
+          value={current}
+          onChange={(e) => {
+            const v = e.target.value
+            editEntity('custom anim', (en) => {
+              en.params = { ...(en.params ?? {}) }
+              if (!v) delete en.params.anim
+              else en.params.anim = v
+            })
+          }}
+        >
+          <option value="">— rest pose —</option>
+          {clips.map((c) => (
+            <option key={c.name} value={c.name}>
+              {c.name} ({c.duration.toFixed(2)}s)
+            </option>
+          ))}
+        </select>
+      </div>
+      {current && (
+        <>
+          <div className="field" style={{ marginTop: 6 }}>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
+              <input
+                type="checkbox"
+                checked={loop}
+                onChange={(e) => {
+                  const on = e.target.checked
+                  editEntity('custom anim loop', (en) => {
+                    en.params = { ...(en.params ?? {}), animLoop: on ? 1 : 0 }
+                  })
+                }}
+                style={{ width: 'auto' }}
+              />
+              Loop clip
+            </label>
+          </div>
+          <div className="field-row" style={{ marginTop: 6 }}>
+            <div className="field" style={{ flex: 1 }}>
+              <label>Speed (×)</label>
+              <input
+                type="number"
+                min={-10}
+                max={10}
+                step={0.1}
+                value={rate}
+                onChange={(e) => {
+                  const v = num(e.target.value)
+                  if (v !== null) {
+                    editEntity('custom anim speed', (en) => {
+                      en.params = { ...(en.params ?? {}), animRate: clamp(v, -10, 10) }
+                    })
+                  }
+                }}
+              />
+            </div>
+            <div className="field" style={{ flex: 1 }}>
+              <label>Offset (s)</label>
+              <input
+                type="number"
+                step={0.05}
+                value={offset}
+                onChange={(e) => {
+                  const v = num(e.target.value)
+                  if (v !== null) {
+                    editEntity('custom anim offset', (en) => {
+                      en.params = { ...(en.params ?? {}), animOffset: v }
+                    })
+                  }
+                }}
+              />
+            </div>
+          </div>
+        </>
+      )}
+    </div>
+  )
+}
+
+function MarkClipSection({
+  mark,
+  entity,
+  editMark
+}: {
+  mark: ActorMark
+  entity: Entity | null
+  editMark: (label: string, fn: (m: CameraMark | ActorMark) => void) => void
+}): JSX.Element | null {
+  useMocapLoaded()
+  useCustomAnimsVersion()
+  const isCustom = Boolean(entity?.assetId.startsWith('custom.'))
+  const isBot = Boolean(entity && isMocapAsset(entity.assetId))
+  const embedded = isCustom && entity ? customAnimList(entity.id) : []
+  if (!isBot && embedded.length === 0 && !mark.clip) return null
+
+  const clipOptions = isCustom
+    ? embedded.map((c) => ({ id: c.name, label: `${c.name} (${c.duration.toFixed(2)}s)` }))
+    : mocapClipIds()
+        .sort()
+        .map((id) => {
+          const c = mocapClip(id)
+          return { id, label: c ? `${id} (${c.duration.toFixed(2)}s)` : id }
+        })
+  const currentId = mark.clip?.id ?? ''
+  const options =
+    currentId && !clipOptions.some((o) => o.id === currentId)
+      ? [{ id: currentId, label: currentId }, ...clipOptions]
+      : clipOptions
+
+  return (
+    <div className="panel-section">
+      <div className="panel-title">{isCustom ? 'Embedded glTF clip' : 'Mixamo clip'}</div>
+      <div className="field">
+        <label>{isCustom ? 'Embedded animation clip at this mark' : 'Clip (joint sliders below overlay on top)'}</label>
         <select
           value={currentId}
           onChange={(e) => {
@@ -2366,15 +2485,12 @@ function MarkClipSection({
             })
           }}
         >
-          <option value="">— none (keyframe rig) —</option>
-          {options.map((id) => {
-            const c = mocapClip(id)
-            return (
-              <option key={id} value={id}>
-                {c ? `${id} (${c.duration.toFixed(2)}s)` : id}
-              </option>
-            )
-          })}
+          <option value="">{isCustom ? '— default / rest pose —' : '— none (keyframe rig) —'}</option>
+          {options.map((o) => (
+            <option key={o.id} value={o.id}>
+              {o.label}
+            </option>
+          ))}
         </select>
       </div>
       {mark.clip && (

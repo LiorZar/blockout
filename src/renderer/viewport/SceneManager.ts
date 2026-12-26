@@ -62,6 +62,7 @@ import { loadMocapLibrary, onMocapLoaded } from '../mocap/library'
 import { registerDramaGeometry } from '../drama-geometry'
 import { botInput } from '../mocap/scene'
 import { applyCustomStyle, disposeCustomStyle, isEffectEntity } from './custom-style'
+import { CustomAnimPlayer, registerCustomAnims, unregisterCustomAnims } from './custom-anim'
 
 const RAD2DEG = 180 / Math.PI
 
@@ -87,6 +88,8 @@ interface EntityVisual {
   label?: THREE.Sprite
   customLoaded?: boolean
   customRoot?: THREE.Object3D
+  /** Fork (custom-anim): deterministic embedded glTF AnimationClip player when the GLB contains animations. */
+  customAnim?: CustomAnimPlayer
   /** Fork: a set piece's bounds in the world (what casts shadows), and the entity they were measured for. */
   box?: THREE.Box3
   boxOf?: Entity
@@ -417,6 +420,10 @@ export class SceneManager {
 
   dispose(): void {
     this.disposed = true
+    for (const v of this.visuals.values()) {
+      v.customAnim?.dispose()
+      unregisterCustomAnims(v.entity.id)
+    }
     for (const id of [...this.scanVisuals.keys()]) this.removeScanVisual(id)
     cancelAnimationFrame(this.raf)
     this.unsubscribers.forEach((u) => u())
@@ -642,6 +649,9 @@ export class SceneManager {
 
   /** Remove a visual and free its GPU resources (long sessions must not leak). */
   private removeEntityVisual(visual: EntityVisual): void {
+    visual.customAnim?.dispose()
+    visual.customAnim = undefined
+    unregisterCustomAnims(visual.entity.id)
     this.scene.remove(visual.root)
     disposeCustomStyle(visual.root)
     visual.root.traverse((o) => {
@@ -750,6 +760,11 @@ export class SceneManager {
         visual.customRoot = gltf.scene
         visual.customLoaded = true
         visual.boxOf = undefined
+        if (gltf.animations && gltf.animations.length > 0) {
+          visual.customAnim = new CustomAnimPlayer(gltf.scene, gltf.animations)
+          registerCustomAnims(visual.entity.id, visual.customAnim.list())
+          this.applyTime(this.currentState().time)
+        }
         if (this.isSet(visual.entity)) this.cutaway.adopt(gltf.scene)
         this.cutaway.forget()
         this.fitShadows()
@@ -2206,6 +2221,8 @@ export class SceneManager {
       // Fork (mocap clips): a bot's clip, scale, hands and gait crossfade (renderer/mocap/scene.ts).
       if (isMocapAsset(visual.entity.assetId)) this.botAnimInput(visual, es, input)
       visual.built.animate?.(input)
+      // Fork (custom-anim): deterministic embedded glTF AnimationClip sampling at state(t).
+      visual.customAnim?.apply(t, visual.entity, es.clip)
       visual.lastGait = input.gait
       visual.lastOverrides = input.overrides
     }
