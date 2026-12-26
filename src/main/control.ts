@@ -33,7 +33,7 @@ const CONTROL_CAPABILITIES = ['health', 'rpc', 'set_reference', 'motion-handoff-
 // Per-action timeouts: rendering/exporting legitimately take longer.
 // Fork (qa-fixes): tools that cast or move bots wait up to 120 s for the Mixamo clips (renderer/control/handler.ts), then solve.
 // Fork (natural-motion): a drama's staging and its motion check too. Fork (floor plan): a plan's cast may be bots.
-const BOT_TOOLS = new Set(['stage_fight', 'update_fight', 'spawn_sequence', 'spawn_choreography', 'choreograph_entities', 'apply_motion', 'stage_drama', 'update_drama', 'get_drama', 'check_motion', 'apply_floor_plan'])
+const BOT_TOOLS = new Set(['stage_fight', 'update_fight', 'spawn_sequence', 'spawn_choreography', 'choreograph_entities', 'apply_motion', 'stage_drama', 'update_drama', 'get_drama', 'check_motion', 'apply_floor_plan', 'pack_project_cast', 'import_cast_character', 'import_custom_prop'])
 
 export function timeoutForAction(action: string): number {
   if (action.startsWith('export_')) return 600_000

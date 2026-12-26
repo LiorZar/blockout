@@ -20,6 +20,7 @@ import type {
   V3
 } from './types'
 import { normalizeProjectRelativePath } from '../shared/portable-paths'
+import { sanitizeProjectCast } from './cast'
 import { sanitizeHolds } from './weapons'
 import { sanitizeClipMarks } from './mocap/clip-marks'
 import { sanitizeActing } from './drama/acting'
@@ -139,6 +140,24 @@ export function validateProject(doc: unknown): ValidationIssue[] {
   const p = doc as Record<string, unknown>
   if (p.version !== 1) err('version', `unsupported schema version ${String(p.version)}`)
   if (typeof p.name !== 'string') err('name', 'missing project name')
+  if (p.cast !== undefined) {
+    if (typeof p.cast !== 'object' || p.cast === null || Array.isArray(p.cast)) {
+      err('cast', 'cast must be an object')
+    } else {
+      const castObj = p.cast as Record<string, unknown>
+      for (const listKey of ['characters', 'props'] as const) {
+        const list = castObj[listKey]
+        if (!Array.isArray(list)) continue
+        list.forEach((entry: unknown, idx: number) => {
+          if (typeof entry !== 'object' || entry === null) return
+          const file = (entry as Record<string, unknown>).file
+          if (file !== undefined && (typeof file !== 'string' || normalizeProjectRelativePath(file) === null)) {
+            err(`cast.${listKey}[${idx}].file`, 'must be a relative path inside the project')
+          }
+        })
+      }
+    }
+  }
   if (!Array.isArray(p.scenes)) {
     err('scenes', 'missing scenes array')
     return issues
@@ -206,6 +225,14 @@ function requirePortableProjectPath(value: string, location: string): string {
 }
 
 function normalizeProjectPaths(doc: ProjectDoc): ProjectDoc {
+  if (doc.cast) {
+    for (const [i, c] of (doc.cast.characters ?? []).entries()) {
+      c.file = requirePortableProjectPath(c.file, `cast.characters[${i}].file`)
+    }
+    for (const [i, p] of (doc.cast.props ?? []).entries()) {
+      p.file = requirePortableProjectPath(p.file, `cast.props[${i}].file`)
+    }
+  }
   for (const [sceneIndex, scene] of doc.scenes.entries()) {
     for (const [entityIndex, entity] of scene.entities.entries()) {
       if (entity.sourceFile !== undefined) {
@@ -261,7 +288,22 @@ function isFloorPlanDoc(v: unknown): boolean {
 }
 
 function migrateProject(doc: ProjectDoc): ProjectDoc {
+  // Fork (project-cast): sanitize optional bundled cast entries (drop malformed, keep undefined when empty).
+  const cast = sanitizeProjectCast((doc as { cast?: unknown }).cast, normalizeProjectRelativePath)
+  if (cast) doc.cast = cast
+  else delete doc.cast
   for (const scene of doc.scenes) {
+    // Fork (fx-style): sanitize optional custom effect rendering flags on entities.
+    for (const entity of scene.entities) {
+      if (entity.unlit !== true) delete entity.unlit
+      if (entity.noShadow !== true) delete entity.noShadow
+      if (entity.additive !== true) delete entity.additive
+      if (typeof entity.glow === 'number' && Number.isFinite(entity.glow) && entity.glow > 0) {
+        entity.glow = Math.min(10, Math.max(0.1, entity.glow))
+      } else {
+        delete entity.glow
+      }
+    }
     // Fork: held weapons — drop dangling or impossible heldBy links.
     sanitizeHolds(scene.entities)
     // Fork: mocap clip marks — a malformed optional `clip` is dropped.

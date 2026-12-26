@@ -12,10 +12,45 @@ import { SceneManager } from './SceneManager'
 import { registerSceneManager, getSceneManager as getSceneManagerSafe } from '../export/scene-access'
 import { ReferenceUnderlay, ReferenceControls } from './ReferenceUnderlay'
 import { LENS_SET, SHOT_SIZES } from '@engine/camera'
+import { missingCast } from '@engine/cast'
 import { shotIn } from '@engine/shots' // fork: drafts too
 import type { AspectId, ShotSizeId } from '@engine/types'
+import { useMocapLoaded } from '../mocap/library'
 
 const ASPECT_ORDER: AspectId[] = ['16:9', '9:16', '2.39:1', '4:3', '1:1']
+
+function MissingCastBanner(): JSX.Element | null {
+  useMocapLoaded()
+  const doc = useStore((s) => s.doc)
+  const sceneId = useStore((s) => s.sceneId)
+  const scene = doc?.scenes.find((s) => s.id === sceneId)
+  if (!scene) return null
+  const missing = missingCast(scene, doc ?? undefined)
+  if (missing.length === 0) return null
+  const names = missing.map((m) => m.assetId).join(', ')
+  return (
+    <div
+      style={{
+        position: 'absolute',
+        top: 52,
+        left: '50%',
+        transform: 'translateX(-50%)',
+        zIndex: 12,
+        background: 'rgba(120, 42, 18, 0.92)',
+        color: '#fde6c4',
+        border: '1px solid #d97706',
+        borderRadius: 6,
+        padding: '6px 12px',
+        fontSize: 12,
+        maxWidth: '80%',
+        pointerEvents: 'none',
+        boxShadow: '0 4px 14px rgba(0,0,0,0.45)'
+      }}
+    >
+      Missing cast models: <strong>{names}</strong> — bundle under <code>cast/</code> (<code>pack_project_cast</code>) before exporting.
+    </div>
+  )
+}
 
 function Hud(): JSX.Element | null {
   const doc = useStore((s) => s.doc)
@@ -405,6 +440,7 @@ export function Viewport(): JSX.Element {
   return (
     <>
       <canvas ref={canvasRef} />
+      <MissingCastBanner />
       {mode !== 'deliver' && <Hud />}
       {mode !== 'deliver' && (
         <div className="viewport-tools">

@@ -10,7 +10,7 @@ import { fightNotice, slowFight, solveInScene, stageFightOffThread, updateFightO
 import { readSoon } from '../fight-offthread'
 import type { BeatReport } from '@engine/fight/solve'
 import { assetSpec } from '@engine/assets'
-import { WEAPON_SPECS } from '@engine/weapons'
+import { allWeaponSpecs } from '@engine/weapons'
 import { formatFightScript, parseFightScript, randomFightScript } from '@engine/fight/script'
 import type { FightDoc, Scene } from '@engine/types'
 import { bodySets, useMocapLoaded, type BodySetId } from '../mocap/library'
@@ -254,7 +254,7 @@ export function FightDirector(): JSX.Element {
               onChange={(e) => setArms(q === 0 ? [e.target.value, arms[1]] : [arms[0], e.target.value])}
             >
               <option value="">{q === 0 ? 'A' : 'B'}: as is</option>
-              {WEAPON_SPECS.map((w) => (
+              {allWeaponSpecs().map((w) => (
                 <option key={w.assetId} value={w.assetId}>
                   {assetSpec(w.assetId).name}
                 </option>

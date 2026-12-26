@@ -15,6 +15,7 @@
 
 import { mocapClipVersion } from '../mocap/clip'
 import { mocapVersion } from '../mocap/registry'
+import { customWeaponVersion } from '../weapons'
 import { solveFight, type FightSolution } from './solve'
 
 export type FightSolveArgs = Parameters<typeof solveFight>
@@ -30,7 +31,7 @@ export function fightSolveKey(...[fight, fighters, shot, opts = {}]: FightSolveA
   const props = opts.obstacles && opts.obstacles.length > 0 ? opts.obstacles : []
   const solved: Partial<typeof fight> = { ...fight }
   delete solved.coverage
-  return JSON.stringify([solved, fighters, { duration: shot.duration, fps: shot.fps }, props, !!opts.paths, mocapVersion(), mocapClipVersion()])
+  return JSON.stringify([solved, fighters, { duration: shot.duration, fps: shot.fps }, props, !!opts.paths, mocapVersion(), mocapClipVersion(), customWeaponVersion()])
 }
 
 /** A copy of the solution remembered under `key`, if there is one. */

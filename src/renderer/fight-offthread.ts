@@ -21,10 +21,16 @@ import { coveringElsewhere, rememberCoverage, type CoveredMark } from '@engine/f
 import type { FightSolution } from '@engine/fight/solve'
 import { rememberFightSolve, solvingElsewhere, type FightSolveArgs } from '@engine/fight/solve-memo'
 import type { MocapClipSource } from '@engine/mocap/clip'
+import type { MocapBodyMeta } from '@engine/mocap/registry'
 import type { MocapSource } from '@engine/mocap/rig'
+import type { CustomWeaponMeta, WeaponSpec } from '@engine/weapons'
 
-/** A bot or clip the engine registered, for the worker to register too. */
-export type MocapRegistration = { kind: 'body'; assetId: string; src: MocapSource } | { kind: 'clip'; id: string; src: MocapClipSource }
+/** A bot, clip, custom held prop, or project-cast reset the engine registered, for the worker to mirror. */
+export type MocapRegistration =
+  | { kind: 'body'; assetId: string; src: MocapSource; meta?: MocapBodyMeta; scope?: 'global' | 'project' }
+  | { kind: 'clip'; id: string; src: MocapClipSource }
+  | { kind: 'weapon'; spec: WeaponSpec; meta: CustomWeaponMeta; scope?: 'global' | 'project' }
+  | { kind: 'clearProject' }
 export type FightWorkerRequest = MocapRegistration | { kind: 'solve'; id: number; args: FightSolveArgs } | { kind: 'cover'; id: number; args: CoverageArgs }
 export type FightWorkerReply = { id: number; sol?: FightSolution; cover?: CoveredMark[]; error?: string }
 /** Fork (main-thread): work for the worker, by its memo key: a fight solve, or a fight's coverage (engine/fight/coverage-memo.ts). */

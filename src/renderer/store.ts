@@ -52,6 +52,7 @@ import { offThread, planningRun } from './fight-offthread'
 import { routineSet } from './routine-set'
 import { baseLens, clearShotSpec, setBoxes } from './camera-view'
 import { CHASE_CAMERA_MOVE, putCameraMove, type LaidMove } from './camera-move' // fork (street-kit T5)
+import { loadProjectCast } from './mocap/library'
 import type { BlockingTake, FightBeat, FightDoc } from '@engine/types'
 
 export type Mode = 'stage' | 'shoot' | 'deliver'
@@ -854,6 +855,7 @@ export const useStore = create<BlockoutState>((set, get) => ({
       time: 0,
       playing: false
     })
+    void loadProjectCast(folder, undefined)
   },
 
   loadFromJson(folder, json) {
@@ -877,6 +879,7 @@ export const useStore = create<BlockoutState>((set, get) => ({
       time: 0,
       playing: false
     })
+    void loadProjectCast(folder, doc.cast)
     return true
   },
 

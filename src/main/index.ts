@@ -27,11 +27,14 @@ import { buildFfmpegEncodeArgs } from './export-args'
 import { createCloseGuard, type CloseGuard } from './close-guard'
 import {
   assertAllowedExtension,
+  CAST_EXTENSIONS,
   REFERENCE_VIDEO_EXTENSIONS,
   SCAN_EXTENSIONS,
   uniqueImportDisplayName,
   uniqueImportFilename
 } from './imports'
+import { mocapLibraryDir, mocapLibraryPath } from '../shared/mocap-library'
+import { sanitizeCastCharacters, sanitizeCastProps } from '../engine/cast'
 import {
   isAllowedExternalUrl,
   isNavigationAllowed,
@@ -429,6 +432,48 @@ ipcMain.handle('project:importSound', (e, folder: string, sourcePath: string) =>
   const base = assertOpenProject(folder)
   const src = requireStringArg(sourcePath, 'sourcePath')
   return importSoundFile(base, src)
+})
+
+// Fork (project-cast): copy a character or held-prop model into the open project's cast/ folder.
+ipcMain.handle(
+  'project:importCast',
+  async (
+    e,
+    folder: string,
+    sourcePath: string,
+    opts?: { fromMocap?: boolean; filename?: string }
+  ) => {
+    assertMainSender(e)
+    const base = assertOpenProject(folder)
+    const rawSrc = requireStringArg(sourcePath, 'sourcePath')
+    const srcFull = opts?.fromMocap
+      ? mocapLibraryPath(mocapLibraryDir(), rawSrc)
+      : resolve(rawSrc)
+    if (!srcFull) throw new Error('sourcePath escapes the mocap library')
+    assertAllowedExtension(srcFull, CAST_EXTENSIONS, 'cast model')
+    const preferred = typeof opts?.filename === 'string' && opts.filename.trim() ? basename(opts.filename.trim()) : basename(srcFull)
+    const safeName = sanitizeName(preferred)
+    if (!safeName || safeName === '.' || safeName === '..') throw new Error('invalid target cast filename')
+    assertAllowedExtension(safeName, CAST_EXTENSIONS, 'cast model')
+    const castDir = join(base, 'cast')
+    await mkdir(castDir, { recursive: true })
+    const dest = join(castDir, safeName)
+    if (!isPathInsideOrEqual(dest, castDir)) throw new Error('target cast path escapes cast/')
+    if (!isSamePath(srcFull, dest)) await copyFile(srcFull, dest)
+    const info = await stat(dest)
+    return { relativePath: `cast/${safeName}`, bytes: info.size }
+  }
+)
+
+// Fork (project-cast): read a cast manifest JSON file (characters/props metadata only).
+ipcMain.handle('cast:readManifest', async (e, manifestPath: string) => {
+  assertMainSender(e)
+  const full = resolve(requireStringArg(manifestPath, 'manifestPath'))
+  const parsed = JSON.parse(await readFile(full, 'utf-8')) as { characters?: unknown; props?: unknown }
+  return {
+    characters: sanitizeCastCharacters(parsed?.characters),
+    props: sanitizeCastProps(parsed?.props)
+  }
 })
 
 ipcMain.handle('file:readAbsolute', async (e, folder: string, relativePath: string) => {

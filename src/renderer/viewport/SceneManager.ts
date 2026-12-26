@@ -50,7 +50,7 @@ import { SHADOW_MAP, fitSun } from './sun-fit' // fork (clip quality)
 import { Cutaway } from './cutaway' // fork (editing)
 import { fitLabel } from './label-fit' // fork (editing)
 import { heldWeaponMatrix, steadyArm } from './hold'
-import { canHoldWeapons, weaponSpec, type HeldWeapon } from '@engine/weapons'
+import { canHoldWeapons, isCustomPropAsset, weaponSpec, type HeldWeapon } from '@engine/weapons'
 import { personDims } from '@engine/skeleton'
 import { StageEnvironment, exposeSky } from './environment'
 import { applyViewLook, lookForPass } from './look'
@@ -61,6 +61,7 @@ import { isMocapAsset } from '@engine/mocap/registry'
 import { loadMocapLibrary, onMocapLoaded } from '../mocap/library'
 import { registerDramaGeometry } from '../drama-geometry'
 import { botInput } from '../mocap/scene'
+import { applyCustomStyle, disposeCustomStyle, isEffectEntity } from './custom-style'
 
 const RAD2DEG = 180 / Math.PI
 
@@ -85,6 +86,7 @@ interface EntityVisual {
   root: THREE.Group
   label?: THREE.Sprite
   customLoaded?: boolean
+  customRoot?: THREE.Object3D
   /** Fork: a set piece's bounds in the world (what casts shadows), and the entity they were measured for. */
   box?: THREE.Box3
   boxOf?: Entity
@@ -488,9 +490,19 @@ export class SceneManager {
         if (existing) this.removeEntityVisual(existing)
         this.addEntityVisual(entity)
       } else {
+        const fxChanged =
+          existing.entity.unlit !== entity.unlit ||
+          existing.entity.noShadow !== entity.noShadow ||
+          existing.entity.glow !== entity.glow ||
+          existing.entity.additive !== entity.additive
         existing.entity = entity
         this.applyEntityBase(existing)
         this.syncLabel(existing)
+        if (fxChanged && existing.customRoot) {
+          applyCustomStyle(existing.customRoot, entity)
+          existing.boxOf = undefined
+          this.fitShadows()
+        }
       }
     }
 
@@ -631,6 +643,7 @@ export class SceneManager {
   /** Remove a visual and free its GPU resources (long sessions must not leak). */
   private removeEntityVisual(visual: EntityVisual): void {
     this.scene.remove(visual.root)
+    disposeCustomStyle(visual.root)
     visual.root.traverse((o) => {
       if (o instanceof THREE.Mesh || o instanceof THREE.Line) {
         o.geometry.dispose()
@@ -649,8 +662,9 @@ export class SceneManager {
   /** Fork (editing): the roof and near walls left out of the free view (cutaway.ts). */
   private cutaway = new Cutaway()
 
-  /** Fork (editing): what the cut may open: environments, custom models and walls, not the cast or its props. */
+  /** Fork (editing): what the cut may open: environments, custom models and walls, not the cast, its props, or VFX effects. */
   private isSet(e: Entity): boolean {
+    if (isEffectEntity(e)) return false
     return e.assetId.startsWith('env.') || e.assetId.startsWith('custom.') || e.assetId.startsWith('set.')
   }
 
@@ -708,11 +722,11 @@ export class SceneManager {
     }
   }
 
-  /** Fork: rebuild mocap bot visuals (their studio-mannequin placeholders) once the library has loaded. */
+  /** Fork: rebuild mocap bot and custom held-prop visuals once the library has loaded. */
   private swapMocapVisuals(): void {
     if (this.disposed) return
     for (const [id, visual] of this.visuals) {
-      if (!isMocapAsset(visual.entity.assetId)) continue
+      if (!isMocapAsset(visual.entity.assetId) && !isCustomPropAsset(visual.entity.assetId)) continue
       this.removeEntityVisual(visual)
       this.visuals.delete(id)
     }
@@ -730,17 +744,13 @@ export class SceneManager {
         if (this.disposed || !this.visuals.has(visual.entity.id)) return
         visual.root.remove(visual.built.group)
         this.requestDraw()
-        gltf.scene.traverse((o) => {
-          if (o instanceof THREE.Mesh) {
-            o.castShadow = true
-            o.receiveShadow = true
-          }
-        })
+        applyCustomStyle(gltf.scene, visual.entity)
         registerDramaGeometry(rel, gltf.scene)
         visual.root.add(gltf.scene)
+        visual.customRoot = gltf.scene
         visual.customLoaded = true
         visual.boxOf = undefined
-        this.cutaway.adopt(gltf.scene)
+        if (this.isSet(visual.entity)) this.cutaway.adopt(gltf.scene)
         this.cutaway.forget()
         this.fitShadows()
       })

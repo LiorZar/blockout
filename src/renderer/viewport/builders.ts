@@ -15,7 +15,7 @@ import { assetSpec } from '@engine/assets'
 import { personDims, restTurn } from '@engine/skeleton'
 import { bodyShape, type BodyShape } from '@engine/floor'
 import { animatePerson } from '@engine/person-gait'
-import { isMocapAsset, MOCAP_STAND_IN } from '@engine/mocap/registry'
+import { isMocapAsset, mocapStandIn } from '@engine/mocap/registry'
 import { buildMocapPerson } from '../mocap/body'
 import { dressMannequin } from './mannequin-mesh'
 import { buildWeapon, isWeaponModel, onFloor } from './weapon-builders'
@@ -6003,7 +6003,7 @@ function buildFallback(assetId: string): BuiltAsset {
 
 export function buildAsset(assetId: string, params?: Record<string, number | string>): BuiltAsset {
   // Fork: a mocap bot once the library has loaded (renderer/mocap), else its studio mannequin.
-  if (isMocapAsset(assetId)) return buildMocapPerson(assetId, params, animatePerson) ?? buildMannequin(MOCAP_STAND_IN[assetId]!, params)
+  if (isMocapAsset(assetId)) return buildMocapPerson(assetId, params, animatePerson) ?? buildMannequin(mocapStandIn(assetId), params)
   if (assetId.startsWith('person.mannequin')) return buildMannequin(assetId, params)
   if (assetId.startsWith('person.')) return buildPerson(assetId, params)
   if (assetId === 'animal.bird') return buildBird(assetId)

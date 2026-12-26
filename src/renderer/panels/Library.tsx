@@ -6,7 +6,7 @@
  */
 
 import { useEffect, useMemo, useState } from 'react'
-import { ASSET_CATALOG, type AssetSpec } from '@engine/assets'
+import { allAssets, type AssetSpec } from '@engine/assets'
 import type { EntityCategory } from '@engine/types'
 import { sequenceStyles, type SequenceType } from '@engine/sequences'
 import {
@@ -769,7 +769,7 @@ const THUMBS: Record<string, string> = {
 }
 
 function thumbFor(id: string): string {
-  return THUMBS[id] ?? '📦'
+  return THUMBS[id] ?? (id.startsWith('person.mocap.') ? '🧑' : '📦')
 }
 
 /** Fixed display order of categories with human-readable titles. */
@@ -808,7 +808,7 @@ export function Library(): JSX.Element {
     ).map(({ key, title }) => ({
       key,
       title,
-      items: ASSET_CATALOG.filter((a) => a.category === key && matches(a) && assetListed(a.id))
+      items: allAssets().filter((a) => a.category === key && matches(a) && assetListed(a.id))
     })).filter((g) => g.items.length > 0)
     // mocapLoaded: the bots appear once the library has loaded.
   }, [query, categoryFilter, mocapLoaded])
@@ -887,14 +887,14 @@ export function Library(): JSX.Element {
             ))}
           </select>
           <select
-            value={placingAssetId && ASSET_CATALOG.some((a) => a.id === placingAssetId) ? placingAssetId : ''}
+            value={placingAssetId && allAssets().some((a) => a.id === placingAssetId) ? placingAssetId : ''}
             onChange={(e) => setPlacingAsset(e.target.value || null)}
             title="Pick from the full list — then click the floor to place it"
           >
             <option value="">Place from list…</option>
             {CATEGORY_ORDER.map((c) => (
               <optgroup key={c.key} label={c.title}>
-                {ASSET_CATALOG.filter((a) => a.category === c.key && assetListed(a.id)).map((a) => (
+                {allAssets().filter((a) => a.category === c.key && assetListed(a.id)).map((a) => (
                   <option key={a.id} value={a.id}>
                     {thumbFor(a.id)} {a.name}
                   </option>

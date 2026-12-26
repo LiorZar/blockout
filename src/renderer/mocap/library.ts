@@ -13,11 +13,31 @@
 import { useSyncExternalStore } from 'react'
 import * as THREE from 'three'
 import { FBXLoader } from 'three/examples/jsm/loaders/FBXLoader.js'
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
+import { castCharacterAssetId, type ProjectCast } from '@engine/cast'
 import { mocapClip, mocapClipIds, registerMocapClip, type MocapClipSource } from '@engine/mocap/clip'
 import { clipWarp } from '@engine/mocap/gait-clips'
-import { isMocapAsset, mocapLoadDone, mocapRig, registerMocapBody, trackMocapLoad } from '@engine/mocap/registry'
-import type { MocapManifest, MocapManifestClip } from '../../shared/mocap-library'
+import {
+  clearProjectMocapBodies,
+  CUSTOM_MOCAP_PREFIX,
+  isMocapAsset,
+  mocapLoadDone,
+  mocapRig,
+  registerMocapBody,
+  trackMocapLoad,
+  type CastScope,
+  type MocapBodyMeta
+} from '@engine/mocap/registry'
+import {
+  buildCustomWeaponSpec,
+  clearProjectCustomWeapons,
+  CUSTOM_PROP_PREFIX,
+  defaultWeaponPieces,
+  registerCustomWeapon
+} from '@engine/weapons'
+import type { MocapManifest, MocapManifestCharacter, MocapManifestClip, MocapManifestProp } from '../../shared/mocap-library'
 import { relayMocap } from '../fight-offthread'
+import { clearProjectCustomPropTemplates, registerCustomPropTemplate } from '../viewport/weapon-builders'
 import { readClipTake } from './clips'
 import type { ClipJob, ClipReply } from './clip-worker'
 import { extractMocap, fileUnit, primaryBones } from './extract'
@@ -32,15 +52,30 @@ export interface MocapTemplate {
   name: string
   /** Each mixamorig bone's bind transform under its parent, by name. */
   bindLocal: Map<string, THREE.Matrix4>
+  /** Fork (custom avatars): keep embedded materials/textures instead of grey mannequin plastic. */
+  textured?: boolean
 }
 
-const TEMPLATES = new Map<string, MocapTemplate>()
+const GLOBAL_TEMPLATES = new Map<string, MocapTemplate>()
+const PROJECT_TEMPLATES = new Map<string, MocapTemplate>()
 const LISTENERS = new Set<() => void>()
 let loading: Promise<void> | null = null
+let projectCastLoading: Promise<void> | null = null
+let projectCastSeq = 0
+let projectCastDone = true
 let clips: MocapManifestClip[] = []
 let loads = 0
 /** Fork (qa-fixes): clips sampled and registered so far. */
 let sampled = 0
+
+function activeTemplate(assetId: string): MocapTemplate | undefined {
+  return PROJECT_TEMPLATES.get(assetId) ?? GLOBAL_TEMPLATES.get(assetId)
+}
+
+function activeTemplateIds(): string[] {
+  if (PROJECT_TEMPLATES.size === 0) return [...GLOBAL_TEMPLATES.keys()]
+  return [...new Set([...GLOBAL_TEMPLATES.keys(), ...PROJECT_TEMPLATES.keys()])]
+}
 
 /** Every bone's bind pose under its parent, from the skinned meshes' bind matrices. */
 function bindLocals(root: THREE.Group): Map<string, THREE.Matrix4> {
@@ -50,7 +85,7 @@ function bindLocals(root: THREE.Group): Map<string, THREE.Matrix4> {
     const mesh = o as THREE.SkinnedMesh
     if (!mesh.isSkinnedMesh) return
     mesh.skeleton.bones.forEach((b, i) => {
-      if (!world.has(b)) world.set(b, mesh.skeleton.boneInverses[i]!.clone().invert())
+      if (!world.has(b)) world.set(b, mesh.bindMatrix.clone().multiply(mesh.skeleton.boneInverses[i]!.clone().invert()))
     })
   })
   const out = new Map<string, THREE.Matrix4>()
@@ -62,19 +97,133 @@ function bindLocals(root: THREE.Group): Map<string, THREE.Matrix4> {
   return out
 }
 
+/** Parse a character file from the library (`.fbx`, `.glb`, or `.gltf`). */
+async function parseCharacter(file: string, buf: ArrayBuffer): Promise<THREE.Group> {
+  if (/\.(glb|gltf)$/i.test(file)) {
+    const gltf = await new GLTFLoader().parseAsync(buf, '')
+    return gltf.scene
+  }
+  return new FBXLoader().parse(buf, '')
+}
+
+/** Resolve the assetId a manifest character registers under (global library). */
+function characterAssetId(c: MocapManifestCharacter): string {
+  if (c.assetId) return c.assetId
+  const base = BODY_ASSET[c.body]
+  if (!GLOBAL_TEMPLATES.has(base) && !c.textured) return base
+  return `${CUSTOM_MOCAP_PREFIX}${c.key}`
+}
+
+/** Register a parsed custom held-prop GLB with the engine, renderer and fight worker. */
+export function registerCustomProp(p: MocapManifestProp, root: THREE.Group, scope: CastScope = 'global'): string {
+  const assetId = p.assetId ?? `${CUSTOM_PROP_PREFIX}${p.key}`
+  const box = new THREE.Box3().setFromObject(root)
+  const measured = box.isEmpty() ? 1 : Math.max(0.05, box.max.y - box.min.y)
+  const height = p.height ?? measured
+  const grip = { x: p.grip[0], y: p.grip[1], z: p.grip[2] }
+  const tip = { x: p.tip[0], y: p.tip[1], z: p.tip[2] }
+  const support = p.support ? { x: p.support[0], y: p.support[1], z: p.support[2] } : undefined
+  const spec = buildCustomWeaponSpec({ assetId, kind: p.kind, hand: p.hand, twoHanded: p.twoHanded, grip, tip, support, mass: p.mass })
+  const pieces = defaultWeaponPieces(p.kind, grip, tip, height, p.radius)
+  const meta = { name: p.name, height, pieces }
+  registerCustomWeapon(spec, meta, scope)
+  registerCustomPropTemplate(assetId, root, height, scope)
+  relayMocap({ kind: 'weapon', spec, meta, scope })
+  return assetId
+}
+
 /** Register a parsed character as a bot (the loader's way in, and the tests'). */
-export function registerMocapTemplate(assetId: string, root: THREE.Group, name = assetId): MocapTemplate {
+export function registerMocapTemplate(
+  assetId: string,
+  root: THREE.Group,
+  name = assetId,
+  meta?: MocapBodyMeta,
+  scope: CastScope = 'global'
+): MocapTemplate {
   const unit = fileUnit(root)
   const src = extractMocap(root, unit)
-  registerMocapBody(assetId, src)
-  relayMocap({ kind: 'body', assetId, src }) // fork (fight-speed): the fight solver's worker registers it too
-  const t: MocapTemplate = { root, unit, name, bindLocal: bindLocals(root) }
-  TEMPLATES.set(assetId, t)
+  registerMocapBody(assetId, src, meta, scope)
+  relayMocap({ kind: 'body', assetId, src, ...(meta ? { meta } : {}), scope }) // fork (fight-speed): the fight solver's worker registers it too
+  const t: MocapTemplate = { root, unit, name, bindLocal: bindLocals(root), ...(meta?.textured ? { textured: true } : {}) }
+  ;(scope === 'project' ? PROJECT_TEMPLATES : GLOBAL_TEMPLATES).set(assetId, t)
   return t
 }
 
 export function mocapTemplate(assetId: string): MocapTemplate | undefined {
-  return mocapRig(assetId) ? TEMPLATES.get(assetId) : undefined
+  return mocapRig(assetId) ? activeTemplate(assetId) : undefined
+}
+
+/** Drop only project-scoped custom characters and held props (global library + 125 clips stay cached). */
+export function clearProjectCast(): void {
+  const had = PROJECT_TEMPLATES.size > 0
+  PROJECT_TEMPLATES.clear()
+  clearProjectMocapBodies()
+  clearProjectCustomWeapons()
+  clearProjectCustomPropTemplates()
+  relayMocap({ kind: 'clearProject' })
+  if (had) notify()
+}
+
+/** Load a project's bundled cast characters and props from `<projectFolder>/cast/` into project scope. */
+export function loadProjectCast(projectFolder: string | null, cast: ProjectCast | undefined): Promise<void> {
+  const seq = ++projectCastSeq
+  projectCastDone = false
+  const job = (async () => {
+    clearProjectCast()
+    const chars = cast?.characters ?? []
+    const props = cast?.props ?? []
+    const api = typeof window !== 'undefined' ? window.blockout : undefined
+    if (!projectFolder || !api?.readProjectFile || (chars.length === 0 && props.length === 0)) {
+      if (seq === projectCastSeq) projectCastDone = true
+      return
+    }
+    let loadedChars = 0
+    let loadedProps = 0
+    for (const c of chars) {
+      if (seq !== projectCastSeq) return
+      const assetId = castCharacterAssetId(c)
+      try {
+        const buf = await api.readProjectFile(projectFolder, c.file)
+        if (seq !== projectCastSeq) return
+        const root = await parseCharacter(c.file, buf)
+        if (seq !== projectCastSeq) return
+        const keepMaterials = c.textured ?? true
+        const meta: MocapBodyMeta = {
+          name: c.name,
+          body: c.body,
+          ...(c.height ? { height: c.height } : {}),
+          ...(keepMaterials ? { textured: true } : {})
+        }
+        const t = registerMocapTemplate(assetId, root, c.name, meta, 'project')
+        const rig = mocapRig(assetId)!
+        loadedChars++
+        console.log(`[mocap] project ${c.name} as ${assetId}: ${t.bindLocal.size} bones, ${rig.points.length} floor points, ${rig.capsules.length} capsules`)
+      } catch (e) {
+        console.warn(`[mocap] project ${c.name} (${c.file}) didn't load: ${e instanceof Error ? e.message : String(e)}`)
+      }
+    }
+    for (const p of props) {
+      if (seq !== projectCastSeq) return
+      try {
+        const buf = await api.readProjectFile(projectFolder, p.file)
+        if (seq !== projectCastSeq) return
+        const root = await parseCharacter(p.file, buf)
+        if (seq !== projectCastSeq) return
+        const assetId = registerCustomProp(p, root, 'project')
+        loadedProps++
+        console.log(`[mocap] project prop ${p.name} as ${assetId} (${p.kind})`)
+      } catch (e) {
+        console.warn(`[mocap] project prop ${p.name} (${p.file}) didn't load: ${e instanceof Error ? e.message : String(e)}`)
+      }
+    }
+    if (seq !== projectCastSeq) return
+    projectCastDone = true
+    console.log(`[mocap] project cast: ${loadedChars}/${chars.length} characters, ${loadedProps}/${props.length} props`)
+    notify()
+    if (sampled > 0) warmClipWarps()
+  })()
+  projectCastLoading = job
+  return job
 }
 
 /** The library's clips (phase 2 plays them). */
@@ -122,7 +271,7 @@ function registerClip(id: string, src: MocapClipSource): void {
 
 /** Sample a parsed clip file and register it with the engine (the loader's way in, and the tests'). */
 export function registerClipTake(id: string, root: THREE.Object3D, source: string, opts: { fps?: number; loop?: boolean; inPlace?: boolean } = {}): void {
-  const t = TEMPLATES.get(source)
+  const t = activeTemplate(source)
   const take = (root as THREE.Object3D & { animations?: THREE.AnimationClip[] }).animations?.[0]
   if (!t || !take) throw new Error(`clip ${id}: ${t ? 'no take in the file' : `${source} isn't loaded`}`)
   registerClip(id, readClipTake(root, take, { unit: t.unit, fps: opts.fps ?? 30, source, loop: opts.loop, inPlace: opts.inPlace }))
@@ -146,28 +295,45 @@ export function loadMocapLibrary(): Promise<void> {
     }
     if (!manifest) return
     clips = manifest.clips
+    const byName = new Map<string, string>()
     for (const c of manifest.characters) {
-      const assetId = BODY_ASSET[c.body]
-      if (TEMPLATES.has(assetId)) continue
+      const assetId = characterAssetId(c)
+      if (GLOBAL_TEMPLATES.has(assetId)) continue
       try {
-        const root = new FBXLoader().parse(await api.mocapRead(c.file), '')
-        const t = registerMocapTemplate(assetId, root, c.name)
+        const root = await parseCharacter(c.file, await api.mocapRead(c.file))
+        const isCustom = assetId.startsWith(CUSTOM_MOCAP_PREFIX)
+        const keepMaterials = c.textured ?? isCustom
+        const meta: MocapBodyMeta | undefined =
+          isCustom || c.height || keepMaterials
+            ? { name: c.name, body: c.body, ...(c.height ? { height: c.height } : {}), ...(keepMaterials ? { textured: true } : {}) }
+            : undefined
+        const t = registerMocapTemplate(assetId, root, c.name, meta, 'global')
+        if (!byName.has(c.name)) byName.set(c.name, assetId)
         const rig = mocapRig(assetId)!
         console.log(`[mocap] ${c.name} as ${assetId}: ${t.bindLocal.size} bones, ${rig.points.length} floor points, ${rig.capsules.length} capsules`)
       } catch (e) {
         console.warn(`[mocap] ${c.name} (${c.file}) didn't load: ${e instanceof Error ? e.message : String(e)}`)
       }
     }
+    for (const p of manifest.props ?? []) {
+      try {
+        const root = await parseCharacter(p.file, await api.mocapRead(p.file))
+        const assetId = registerCustomProp(p, root, 'global')
+        console.log(`[mocap] prop ${p.name} as ${assetId} (${p.kind})`)
+      } catch (e) {
+        console.warn(`[mocap] prop ${p.name} (${p.file}) didn't load: ${e instanceof Error ? e.message : String(e)}`)
+      }
+    }
     notify()
     // Phase 2: the clips, each sampled once into plain data (bots play them from the engine).
-    const byName = new Map(manifest.characters.map((c) => [c.name, BODY_ASSET[c.body]]))
     let ok = 0
     for (const c of manifest.clips) {
       const source = (c.character && byName.get(c.character)) || BODY_ASSET.male
-      if (!TEMPLATES.has(source)) continue
+      const srcTpl = GLOBAL_TEMPLATES.get(source)
+      if (!srcTpl) continue
       try {
         const file = await api.mocapRead(c.file)
-        const src = await parseElsewhere(file, { unit: TEMPLATES.get(source)!.unit, fps: c.fps ?? 30, source, loop: c.loop, inPlace: c.inPlace })
+        const src = await parseElsewhere(file, { unit: srcTpl.unit, fps: c.fps ?? 30, source, loop: c.loop, inPlace: c.inPlace })
         if (src) registerClip(c.key, src)
         else registerClipTake(c.key, new FBXLoader().parse(file, ''), source, { fps: c.fps, loop: c.loop, inPlace: c.inPlace })
         ok++
@@ -194,7 +360,7 @@ export function loadMocapLibrary(): Promise<void> {
  */
 function warmClipWarps(): void {
   if (typeof requestIdleCallback !== 'function') return
-  const jobs = [...TEMPLATES.keys()].flatMap((assetId) => mocapClipIds().map((id) => [assetId, mocapClip(id)!] as const)).filter(([, c]) => c.inPlace)
+  const jobs = activeTemplateIds().flatMap((assetId) => mocapClipIds().map((id) => [assetId, mocapClip(id)!] as const)).filter(([, c]) => c.inPlace)
   const step = (): void => {
     const job = jobs.shift()
     if (!job) return
@@ -205,14 +371,25 @@ function warmClipWarps(): void {
   requestIdleCallback(step)
 }
 
-/** Fork (qa-fixes): whether the library has finished loading (bodies and every clip), the bots loaded and the clips sampled. */
+/** Fork (qa-fixes): whether the library and active project cast have finished loading, the bots loaded and the clips sampled. */
 export function mocapStatus(): { ready: boolean; bots: string[]; clips: number } {
-  return { ready: mocapLoadDone(), bots: [...TEMPLATES.keys()], clips: sampled }
+  return { ready: mocapLoadDone() && projectCastDone, bots: activeTemplateIds(), clips: sampled }
 }
 
-/** Resolves when the library has loaded (or there is none). */
+/** Resolves when both the machine-local Mixamo library and the open project's bundled cast have loaded. */
 export function mocapReady(): Promise<void> {
-  return loading ?? Promise.resolve()
+  if (!loading && !projectCastLoading) return Promise.resolve()
+  return Promise.all([loading ?? Promise.resolve(), projectCastLoading ?? Promise.resolve()]).then(() => undefined)
+}
+
+/** Resolves when the open project's bundled cast has finished loading. */
+export function projectCastReady(): Promise<void> {
+  return projectCastLoading ?? Promise.resolve()
+}
+
+/** Alias of `mocapReady()` awaiting both global Mixamo library and project-bundled cast. */
+export function allCastReady(): Promise<void> {
+  return mocapReady()
 }
 
 export function onMocapLoaded(cb: () => void): () => void {
@@ -220,10 +397,10 @@ export function onMocapLoaded(cb: () => void): () => void {
   return () => LISTENERS.delete(cb)
 }
 
-/** Re-renders a panel when the library loads; true once a bot is available. */
+/** Re-renders a panel when the library or project cast loads; true once any bot is available. */
 export function useMocapLoaded(): boolean {
   useSyncExternalStore(onMocapLoaded, () => loads)
-  return TEMPLATES.size > 0
+  return GLOBAL_TEMPLATES.size > 0 || PROJECT_TEMPLATES.size > 0
 }
 
 /** A bot asset the user can place right now. */

@@ -1,0 +1,60 @@
+{
+  "characters": [
+    { "key": "agatha", "name": "Agatha", "body": "female", "file": "agatha_mixamo.glb", "height": 1.75, "textured": true },
+    { "key": "akila", "name": "Akila", "body": "male", "file": "akila.glb", "height": 1.70 },
+    { "key": "akila_empty", "name": "Akila (empty scabbard)", "body": "male", "file": "akila-empty-scabbard.glb", "height": 1.70 },
+    { "key": "rock", "name": "Rock", "body": "male", "file": "rock.glb", "height": 2.00 },
+    { "key": "leaf", "name": "Leaf", "body": "male", "file": "leaf.glb", "height": 1.65 },
+    { "key": "soldier1", "name": "Soldier 1", "body": "male", "file": "practice-soldier-1.glb", "height": 1.75 },
+    { "key": "soldier2", "name": "Soldier 2", "body": "male", "file": "practice-soldier-2.glb", "height": 1.82 },
+    { "key": "soldier3", "name": "Soldier 3", "body": "male", "file": "practice-soldier-3.glb", "height": 1.83 }
+  ],
+  "props": [
+    {
+      "key": "wooden_sword",
+      "name": "Wooden Practice Sword",
+      "file": "wooden-sword.glb",
+      "kind": "sword",
+      "hand": "R",
+      "grip": [0, 0.11, 0],
+      "tip": [0, 0.96, 0],
+      "height": 0.96,
+      "mass": 1.0
+    },
+    {
+      "key": "akila_sword",
+      "name": "Akila's Sword",
+      "file": "akila-sword.glb",
+      "kind": "sword",
+      "hand": "R",
+      "grip": [0, 0.148, 0],
+      "tip": [0, 1.06, 0],
+      "height": 1.06,
+      "mass": 1.3
+    },
+    {
+      "key": "rock_kite",
+      "name": "Rock's Kite Shield",
+      "file": "rock-kite-shield.glb",
+      "kind": "kiteShield",
+      "hand": "L",
+      "grip": [0, 0.94, 0.068],
+      "tip": [0, 1.0, -0.062],
+      "height": 1.6,
+      "radius": 0.315,
+      "mass": 4.5
+    },
+    {
+      "key": "leaf_buckler",
+      "name": "Leaf's Buckler",
+      "file": "leaf-buckler.glb",
+      "kind": "buckler",
+      "hand": "R",
+      "grip": [0, 0.212, 0.056],
+      "tip": [0, 0.212, -0.0475],
+      "height": 0.424,
+      "radius": 0.212,
+      "mass": 1.5
+    }
+  ]
+}

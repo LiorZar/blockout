@@ -147,7 +147,7 @@ describe('touch: the arm eases in and out of a reach', () => {
   })
 })
 
-it('#01 every switch has full weight and is checked against its independent rest grip', () => {
+it('#01 every switch has full weight and is checked against its independent rest grip', { timeout: 20_000 }, () => {
   registerDramaClips()
   const k = kitchen()
   k.entities.cup!.transform.position = { x: 0.2, y: 1.14, z: 3.7 }

@@ -21,6 +21,7 @@ import type { RenderPass } from '../viewport/SceneManager'
 import { applyViewLook } from '../viewport/look'
 import { buildComfyWorkflow } from './comfy'
 import { exportStamp } from './stamp'
+import { formatMissingCastError, missingCast } from '@engine/cast'
 import { mocapReady } from '../mocap/library'
 import { offThread } from '../fight-offthread'
 
@@ -32,6 +33,8 @@ export interface ExportOptions {
   passes: { clean: boolean; depth: boolean; normal: boolean }
   labels: 'on' | 'stillsOnly' | 'off'
   resolution?: ExportResolution
+  /** Allow exporting even if custom cast characters/props are missing (default false: fail loudly). */
+  allowFallback?: boolean
 }
 
 export interface ExportResult {
@@ -259,7 +262,7 @@ function buildMetadata(scene: Scene, shot: Shot, profile: GeneratorProfile): str
  * cheap, strong check that state(t) rendering is deterministic.
  */
 export async function renderStillPngForTest(t: number, width = 320, height = 180): Promise<ArrayBuffer> {
-  await mocapReady() // fork: mocap bots render as themselves, never as placeholders
+  await mocapReady() // fork: mocap bots and project-bundled cast render as themselves, never as placeholders
   const manager = getSceneManager()
   if (!manager) throw new Error('no scene manager')
   const { canvas, renderer } = getExportRenderer()
@@ -289,7 +292,7 @@ export async function exportShot(opts: ExportOptions): Promise<ExportResult> {
 }
 
 async function exportShotInternal(opts: ExportOptions, keepLock: boolean): Promise<ExportResult> {
-  await mocapReady() // fork: mocap bots render as themselves, never as placeholders
+  await mocapReady() // fork: mocap bots and project-bundled cast render as themselves, never as placeholders
   const s = useStore.getState()
   const doc = s.doc
   const scene = s.scene()
@@ -305,6 +308,14 @@ async function exportShotInternal(opts: ExportOptions, keepLock: boolean): Promi
           ? 'project has no folder'
           : 'viewport not ready'
     return { ok: false, error: `Cannot export: ${missing}.` }
+  }
+  if (!opts.allowFallback) {
+    const missing = missingCast(scene, doc)
+    if (missing.length > 0) {
+      const error = formatMissingCastError(missing)
+      s.setExportProgress({ running: keepLock, error })
+      return { ok: false, error }
+    }
   }
   const currentProgress = useStore.getState().exportProgress
   if (!keepLock && currentProgress.running) {
@@ -460,16 +471,26 @@ async function exportShotInternal(opts: ExportOptions, keepLock: boolean): Promi
 export async function exportStillAtPlayhead(
   profileId: string,
   resolution: ExportResolution = 'auto',
-  showLabels = true
+  showLabels = true,
+  allowFallback = false
 ): Promise<ExportResult> {
-  await mocapReady() // fork: mocap bots render as themselves, never as placeholders
+  await mocapReady() // fork: mocap bots and project-bundled cast render as themselves, never as placeholders
   const s = useStore.getState()
+  const doc = s.doc
   const scene = s.scene()
   const shot = s.shot()
   const folder = s.projectFolder
   const manager = getSceneManager()
   if (!scene || !shot || !folder || !manager) {
     return { ok: false, error: 'Open a project and select a shot first.' }
+  }
+  if (!allowFallback) {
+    const missing = missingCast(scene, doc ?? undefined)
+    if (missing.length > 0) {
+      const error = formatMissingCastError(missing)
+      s.setExportProgress({ error })
+      return { ok: false, error }
+    }
   }
   const t = s.time
   const { width, height } = exportDims(getProfile(profileId), shot.aspect, resolution)
@@ -495,12 +516,23 @@ export async function exportStillAtPlayhead(
 /** Export every shot in the scene in order and stitch an animatic. */
 export async function exportAnimatic(
   profileId: string,
-  resolution: ExportResolution = 'auto'
+  resolution: ExportResolution = 'auto',
+  allowFallback = false
 ): Promise<ExportResult> {
+  await mocapReady()
   const s = useStore.getState()
+  const doc = s.doc
   const scene = s.scene()
   const folder = s.projectFolder
   if (!scene || !folder) return { ok: false, error: 'No scene.' }
+  if (!allowFallback) {
+    const missing = missingCast(scene, doc ?? undefined)
+    if (missing.length > 0) {
+      const error = formatMissingCastError(missing)
+      s.setExportProgress({ error })
+      return { ok: false, error }
+    }
+  }
   if (s.exportProgress.running) {
     const progress = s.exportProgress.totalFrames > 0
       ? ` (${s.exportProgress.frame}/${s.exportProgress.totalFrames} frames)`
@@ -548,7 +580,8 @@ export async function exportAnimatic(
           profileId,
           passes: { clean: true, depth: false, normal: false },
           labels: 'off',
-          resolution
+          resolution,
+          allowFallback
         },
         true
       )
@@ -584,13 +617,22 @@ export async function exportAnimatic(
 }
 
 /** Contact sheet: first frame of every shot in a grid PNG. */
-export async function exportContactSheet(): Promise<ExportResult> {
-  await mocapReady() // fork: mocap bots render as themselves, never as placeholders
+export async function exportContactSheet(allowFallback = false): Promise<ExportResult> {
+  await mocapReady() // fork: mocap bots and project-bundled cast render as themselves, never as placeholders
   const s = useStore.getState()
+  const doc = s.doc
   const scene = s.scene()
   const folder = s.projectFolder
   const manager = getSceneManager()
   if (!scene || !folder || !manager) return { ok: false, error: 'No scene.' }
+  if (!allowFallback) {
+    const missing = missingCast(scene, doc ?? undefined)
+    if (missing.length > 0) {
+      const error = formatMissingCastError(missing)
+      s.setExportProgress({ error })
+      return { ok: false, error }
+    }
+  }
   const originalShot = s.shotId
 
   const cell = { w: 640, h: 360 }

@@ -69,7 +69,7 @@ export function heldWeaponMatrix(
   const torso = person.getObjectByName('torso')
   if (!elbow || !shoulder) return null
   const turn = botTurn(person, dims, spec, hand, weaponScale)
-  if (spec.mount === 'hand') {
+  if (spec.mount === 'hand' && !spec.shieldCarry) {
     const h = heldInElbow(dims, spec, hand, weaponScale)
     if (turn) {
       // Turned in the grip about the palm (0, −lowerArmLen, 0).

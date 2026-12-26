@@ -178,12 +178,59 @@ const BUILDERS: Record<string, { height: number; build: (g: THREE.Group) => void
   'prop.bow': { height: 1.37, build: bow }
 }
 
+/** Custom held-prop GLB templates registered by the mocap library (global) or active project (project overrides global). */
+const GLOBAL_CUSTOM_PROPS = new Map<string, { root: THREE.Group; height: number }>()
+const PROJECT_CUSTOM_PROPS = new Map<string, { root: THREE.Group; height: number }>()
+
+function customPropEntry(assetId: string): { root: THREE.Group; height: number } | undefined {
+  return PROJECT_CUSTOM_PROPS.get(assetId) ?? GLOBAL_CUSTOM_PROPS.get(assetId)
+}
+
+function clampPropMaterial(mat: THREE.Material): THREE.Material {
+  const cloned = mat.clone()
+  const std = cloned as THREE.MeshStandardMaterial
+  if (std.isMeshStandardMaterial) {
+    if (std.metalness > 0.25) std.metalness = 0.25
+    if (std.roughness < 0.45) std.roughness = 0.45
+  }
+  return cloned
+}
+
+export function registerCustomPropTemplate(assetId: string, root: THREE.Group, height: number, scope: 'global' | 'project' = 'global'): void {
+  const bucket = scope === 'project' ? PROJECT_CUSTOM_PROPS : GLOBAL_CUSTOM_PROPS
+  bucket.set(assetId, { root, height })
+}
+
+export function clearProjectCustomPropTemplates(): void {
+  PROJECT_CUSTOM_PROPS.clear()
+}
+
+export function clearCustomPropTemplates(): void {
+  GLOBAL_CUSTOM_PROPS.clear()
+  PROJECT_CUSTOM_PROPS.clear()
+}
+
 /** True for the weapons this file builds (prop.sword and prop.baseballBat stay in builders.ts). */
 export function isWeaponModel(assetId: string): boolean {
-  return assetId in BUILDERS
+  return assetId in BUILDERS || customPropEntry(assetId) !== undefined
 }
 
 export function buildWeapon(assetId: string): BuiltAsset {
+  const custom = customPropEntry(assetId)
+  if (custom) {
+    const group = new THREE.Group()
+    group.name = assetId
+    const clone = custom.root.clone(true)
+    clone.traverse((o) => {
+      const mesh = o as THREE.Mesh
+      if (!mesh.isMesh) return
+      mesh.material = Array.isArray(mesh.material) ? mesh.material.map(clampPropMaterial) : clampPropMaterial(mesh.material)
+      mesh.castShadow = true
+      mesh.receiveShadow = true
+    })
+    group.add(clone)
+    return { group, height: custom.height, setTint: () => {} }
+  }
   const def = BUILDERS[assetId]!
   const group = new THREE.Group()
   group.name = assetId

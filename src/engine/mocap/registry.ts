@@ -9,7 +9,7 @@
  * exports, which wait for the library), never on the `state(t)` path.
  */
 
-import { assetSpec } from '../assets'
+import { assetSpec, clearDynamicAssets, registerDynamicAsset } from '../assets'
 import type { PersonDims } from '../skeleton'
 import { builtRig, clampBuild } from './build'
 import { fitMocapRig, type MocapRig, type MocapSource } from './rig'
@@ -20,21 +20,81 @@ export const MOCAP_STAND_IN: Readonly<Record<string, string>> = {
   'person.mocapFemale': 'person.mannequinFemale'
 }
 
+/** Prefix for custom Mixamo-rigged characters loaded from the local library. */
+export const CUSTOM_MOCAP_PREFIX = 'person.mocap.'
+
+export interface MocapBodyMeta {
+  name?: string
+  body?: 'male' | 'female'
+  height?: number
+  textured?: boolean
+}
+
+export type CastScope = 'global' | 'project'
+
 const IDS = new Set(Object.keys(MOCAP_STAND_IN))
+const GLOBAL_RIGS = new Map<string, { rig: MocapRig; meta?: MocapBodyMeta }>()
+const PROJECT_RIGS = new Map<string, { rig: MocapRig; meta?: MocapBodyMeta }>()
 const RIGS = new Map<string, MocapRig>()
+const META = new Map<string, MocapBodyMeta>()
 let version = 0
 
+function rebuildRigs(): void {
+  RIGS.clear()
+  META.clear()
+  clearDynamicAssets(CUSTOM_MOCAP_PREFIX)
+  const applyEntry = (assetId: string, entry: { rig: MocapRig; meta?: MocapBodyMeta }): void => {
+    RIGS.set(assetId, entry.rig)
+    if (entry.meta) META.set(assetId, entry.meta)
+    else META.delete(assetId)
+    if (assetId.startsWith(CUSTOM_MOCAP_PREFIX)) {
+      const body = entry.meta?.body ?? 'male'
+      const height = entry.meta?.height && entry.meta.height > 0 ? entry.meta.height : body === 'female' ? 1.7 : 1.8
+      const name = entry.meta?.name ?? assetId.slice(CUSTOM_MOCAP_PREFIX.length)
+      registerDynamicAsset({
+        id: assetId,
+        name,
+        category: 'people',
+        height,
+        footprint: body === 'female' ? 0.28 : 0.3,
+        speedScale: 1,
+        motion: 'biped',
+        promptNoun: name
+      })
+    }
+  }
+  for (const [id, entry] of GLOBAL_RIGS) applyEntry(id, entry)
+  // Project-bundled cast overrides same-key machine-local global entries.
+  for (const [id, entry] of PROJECT_RIGS) applyEntry(id, entry)
+  version++
+}
+
 export function isMocapAsset(assetId: string): boolean {
-  return IDS.has(assetId)
+  return IDS.has(assetId) || assetId.startsWith(CUSTOM_MOCAP_PREFIX)
+}
+
+export function mocapBodyMeta(assetId: string): MocapBodyMeta | undefined {
+  return META.get(assetId)
 }
 
 /** Fit and register a bot from its source (throws on a skeleton that isn't Mixamo's). */
-export function registerMocapBody(assetId: string, src: MocapSource): MocapRig {
-  if (!IDS.has(assetId)) throw new Error(`${assetId} isn't a mocap body`)
-  const rig = fitMocapRig(src, assetSpec(assetId).height)
-  RIGS.set(assetId, rig)
-  version++
+export function registerMocapBody(assetId: string, src: MocapSource, meta?: MocapBodyMeta, scope: CastScope = 'global'): MocapRig {
+  if (!isMocapAsset(assetId)) throw new Error(`${assetId} isn't a mocap body`)
+  const custom = assetId.startsWith(CUSTOM_MOCAP_PREFIX)
+  const body = meta?.body ?? (assetId === 'person.mocapFemale' ? 'female' : 'male')
+  const height = meta?.height && meta.height > 0 ? meta.height : custom ? (body === 'female' ? 1.7 : 1.8) : assetSpec(assetId).height
+  const rig = fitMocapRig(src, height)
+  const bucket = scope === 'project' ? PROJECT_RIGS : GLOBAL_RIGS
+  bucket.set(assetId, { rig, meta })
+  rebuildRigs()
   return rig
+}
+
+/** Drop only project-scoped mocap bodies (restoring any shadowed global entries). */
+export function clearProjectMocapBodies(): void {
+  if (PROJECT_RIGS.size === 0) return
+  PROJECT_RIGS.clear()
+  rebuildRigs()
 }
 
 /** Fork (qa-fixes, mocap-qa bug 3): the library load in flight (the renderer's), and whether it has ended. */
@@ -74,8 +134,9 @@ export async function waitForMocap(ms: number): Promise<boolean> {
 
 /** Forget every registered bot (tests). */
 export function clearMocapBodies(): void {
-  RIGS.clear()
-  version++
+  GLOBAL_RIGS.clear()
+  PROJECT_RIGS.clear()
+  rebuildRigs()
 }
 
 export function mocapRig(assetId: string): MocapRig | undefined {
@@ -88,7 +149,8 @@ export function mocapVersion(): number {
 
 /** The asset a body evaluates and renders as: a bot that isn't loaded stands in as its mannequin. */
 export function mocapStandIn(assetId: string): string {
-  return IDS.has(assetId) && !RIGS.has(assetId) ? MOCAP_STAND_IN[assetId]! : assetId
+  if (!isMocapAsset(assetId) || RIGS.has(assetId)) return assetId
+  return MOCAP_STAND_IN[assetId] ?? (META.get(assetId)?.body === 'female' ? 'person.mannequinFemale' : 'person.mannequinMale')
 }
 
 /**

@@ -6,15 +6,19 @@
  */
 
 import { resolve, sep } from 'path'
+import {
+  sanitizeCastCharacters,
+  sanitizeCastProps,
+  type CastCharacterEntry,
+  type CastPropEntry,
+  type CustomPropKind
+} from '../engine/cast'
 import { resolveConfigPath, type ConfigPathOptions } from './config-paths'
 import { normalizeProjectRelativePath } from './portable-paths'
 
-export interface MocapManifestCharacter {
-  key: string
-  name: string
-  body: 'male' | 'female'
-  file: string
-}
+export type MocapManifestCharacter = CastCharacterEntry
+export type MocapManifestProp = CastPropEntry
+export type { CustomPropKind }
 
 export interface MocapManifestClip {
   key: string
@@ -32,6 +36,7 @@ export interface MocapManifest {
   version: 1
   characters: MocapManifestCharacter[]
   clips: MocapManifestClip[]
+  props?: MocapManifestProp[]
 }
 
 /** The library folder (`BLOCKOUT_CONFIG_DIR` moves it with the rest of the config). */
@@ -52,12 +57,10 @@ export function mocapLibraryPath(dir: string, relativePath: string): string | nu
 export function parseMocapManifest(json: unknown): MocapManifest | null {
   const m = json as Partial<MocapManifest> | null
   if (!m || m.version !== 1 || !Array.isArray(m.characters)) return null
-  const characters = m.characters.filter(
-    (c): c is MocapManifestCharacter =>
-      !!c && typeof c.key === 'string' && typeof c.name === 'string' && (c.body === 'male' || c.body === 'female') && typeof c.file === 'string'
-  )
+  const characters = sanitizeCastCharacters(m.characters)
   const clips = (Array.isArray(m.clips) ? m.clips : []).filter(
     (c): c is MocapManifestClip => !!c && typeof c.key === 'string' && typeof c.name === 'string' && typeof c.group === 'string' && typeof c.file === 'string'
   )
-  return characters.length > 0 ? { version: 1, characters, clips } : null
+  const props = sanitizeCastProps(m.props)
+  return characters.length > 0 ? { version: 1, characters, clips, ...(props.length > 0 ? { props } : {}) } : null
 }

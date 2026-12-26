@@ -6,7 +6,7 @@
 
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import type { ClaraView } from '../shared/clara-types'
-import type { MocapManifest } from '../shared/mocap-library'
+import type { MocapManifest, MocapManifestCharacter, MocapManifestProp } from '../shared/mocap-library'
 
 export interface PlatformInfo {
   platform: 'macos' | 'windows' | 'linux'
@@ -38,6 +38,14 @@ export interface BlockoutAPI {
   importReference(folder: string, sourcePath: string): Promise<{ relativePath: string; name: string }>
   /** Fork (sound): copy a sound file into the project's sounds/ folder. */
   importSound(folder: string, sourcePath: string): Promise<{ relativePath: string; name: string }>
+  /** Fork (project-cast): copy a character or prop GLB into the open project's cast/ folder. */
+  importCastFile(
+    folder: string,
+    sourcePath: string,
+    opts?: { fromMocap?: boolean; filename?: string }
+  ): Promise<{ relativePath: string; bytes: number }>
+  /** Fork (project-cast): read validated characters/props entries from an external cast manifest JSON. */
+  readCastManifest(manifestPath: string): Promise<{ characters: MocapManifestCharacter[]; props: MocapManifestProp[] }>
   /** Fork (sound): the path of a file dropped on the page (Electron 43 no longer gives File.path). */
   pathForFile(file: File): string
   readProjectFile(folder: string, relativePath: string): Promise<ArrayBuffer>
@@ -134,6 +142,8 @@ const api: BlockoutAPI = {
   importScan: (folder, sourcePath) => ipcRenderer.invoke('scan:import', folder, sourcePath),
   importReference: (folder, sourcePath) => ipcRenderer.invoke('project:importReference', folder, sourcePath),
   importSound: (folder, sourcePath) => ipcRenderer.invoke('project:importSound', folder, sourcePath),
+  importCastFile: (folder, sourcePath, opts) => ipcRenderer.invoke('project:importCast', folder, sourcePath, opts),
+  readCastManifest: (manifestPath) => ipcRenderer.invoke('cast:readManifest', manifestPath),
   pathForFile: (file) => webUtils.getPathForFile(file),
   readProjectFile: (folder, rel) => ipcRenderer.invoke('file:readAbsolute', folder, rel),
   showFolder: (path) => ipcRenderer.invoke('shell:showFolder', path),

@@ -1647,6 +1647,22 @@
         "hideInExports": {
           "type": "boolean",
           "description": "true hides it in every export pass."
+        },
+        "unlit": {
+          "type": "boolean",
+          "description": "Custom GLB effects: true draws the model self-lit/unlit (ignores scene lighting and disables cast/receive shadows)."
+        },
+        "noShadow": {
+          "type": "boolean",
+          "description": "Custom GLB effects: true disables castShadow and receiveShadow while keeping lit shading."
+        },
+        "glow": {
+          "type": "number",
+          "description": "Custom GLB effects: unlit brightness multiplier 0.1..10 (e.g. 1.5..3.0 for luminous lightning/rims; implies unlit + noShadow). 0 clears glow."
+        },
+        "additive": {
+          "type": "boolean",
+          "description": "Custom GLB effects: true renders with additive light blending and depthWrite off (implies unlit + noShadow; ideal for energy/lightning/aura meshes)."
         }
       },
       "required": [
@@ -1995,6 +2011,10 @@
             "1080p"
           ],
           "description": "Output size: auto (the target's native size, default), or pin the short edge to 480p / 720p / 1080p."
+        },
+        "allowFallback": {
+          "type": "boolean",
+          "description": "Allow exporting even if custom cast characters/props are missing (default false: refuse instead of silently falling back to grey placeholders)."
         }
       },
       "additionalProperties": false
@@ -2024,6 +2044,10 @@
         "labels": {
           "type": "boolean",
           "description": "Show name labels (default false, like the exported clip)."
+        },
+        "allowFallback": {
+          "type": "boolean",
+          "description": "Allow exporting even if custom cast characters/props are missing (default false)."
         }
       },
       "additionalProperties": false
@@ -2035,7 +2059,12 @@
     "description": "Export one PNG with the first frame of every shot in the current scene, captioned with lens, length and aspect. Returns the file path (contact-sheet-<date-time>.png in the scene's exports folder, so an earlier sheet is never overwritten).",
     "inputSchema": {
       "type": "object",
-      "properties": {},
+      "properties": {
+        "allowFallback": {
+          "type": "boolean",
+          "description": "Allow exporting even if custom cast characters/props are missing (default false)."
+        }
+      },
       "additionalProperties": false
     }
   },
@@ -2059,6 +2088,10 @@
             "1080p"
           ],
           "description": "Output size: auto (the target's native size, default), or pin the short edge to 480p / 720p / 1080p."
+        },
+        "allowFallback": {
+          "type": "boolean",
+          "description": "Allow exporting even if custom cast characters/props are missing (default false)."
         }
       },
       "additionalProperties": false
@@ -2325,6 +2358,168 @@
     },
     "annotations": {
       "destructiveHint": true
+    }
+  },
+  {
+    "name": "pack_project_cast",
+    "title": "Pack project cast models",
+    "description": "Bundle every custom rigged character (person.mocap.<key>) and custom held prop (prop.custom.<key>) referenced by the open project into <Project>.blockout/cast/ and record them in project.json (doc.cast) so the project opens and exports with zero grey fallbacks on any machine or Colab VM. Sources default to the local Mixamo library; pass manifestPath and optional sourceDir to pack from an external cast directory.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "sourceDir": {
+          "type": "string",
+          "description": "Optional directory holding the source GLB files named in manifestPath."
+        },
+        "manifestPath": {
+          "type": "string",
+          "description": "Optional path to a cast manifest JSON (with characters[] and props[])."
+        },
+        "save": {
+          "type": "boolean",
+          "description": "Save project.json after bundling (default true)."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "import_cast_character",
+    "title": "Import bundled cast character",
+    "description": "Copy a Mixamo-rigged character model (.glb/.gltf/.fbx) into the open project's cast/ folder, register it under person.mocap.<key> in project scope (overriding machine-local entries), and record it in doc.cast in one undo step.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "sourcePath": {
+          "type": "string",
+          "description": "Absolute path to the character GLB/GLTF/FBX file."
+        },
+        "key": {
+          "type": "string",
+          "description": "Short key for person.mocap.<key> (e.g. \"agatha\")."
+        },
+        "name": {
+          "type": "string",
+          "description": "Display name (defaults to key)."
+        },
+        "body": {
+          "type": "string",
+          "enum": [
+            "male",
+            "female"
+          ],
+          "description": "Base rig gender for gait selection and defaults."
+        },
+        "height": {
+          "type": "number",
+          "description": "Standing height in meters."
+        },
+        "textured": {
+          "type": "boolean",
+          "description": "Keep embedded materials/textures (default true for custom cast)."
+        }
+      },
+      "required": [
+        "sourcePath",
+        "key",
+        "body"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "import_custom_prop",
+    "title": "Import bundled held prop",
+    "description": "Copy a custom held-prop GLB into the open project's cast/ folder, register it under prop.custom.<key> in project scope (overriding machine-local entries), and record it in doc.cast in one undo step.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "sourcePath": {
+          "type": "string",
+          "description": "Absolute path to the static prop GLB/GLTF file."
+        },
+        "key": {
+          "type": "string",
+          "description": "Short key for prop.custom.<key> (e.g. \"wooden_sword\")."
+        },
+        "name": {
+          "type": "string",
+          "description": "Display name (defaults to key)."
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "sword",
+            "staff",
+            "club",
+            "knife",
+            "axe",
+            "shield",
+            "kiteShield",
+            "buckler"
+          ],
+          "description": "Weapon or shield category."
+        },
+        "grip": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          },
+          "minItems": 3,
+          "maxItems": 3,
+          "description": "Model-space grip point [x, y, z] in glTF meters (Y-up)."
+        },
+        "tip": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          },
+          "minItems": 3,
+          "maxItems": 3,
+          "description": "Model-space tip or shield outer boss [x, y, z] in glTF meters (Y-up)."
+        },
+        "support": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          },
+          "minItems": 3,
+          "maxItems": 3,
+          "description": "Optional off-hand grip [x, y, z] for two-handed weapons."
+        },
+        "hand": {
+          "type": "string",
+          "enum": [
+            "L",
+            "R"
+          ],
+          "description": "Default holding hand."
+        },
+        "twoHanded": {
+          "type": "boolean",
+          "description": "Whether the weapon is two-handed."
+        },
+        "height": {
+          "type": "number",
+          "description": "Total height in meters."
+        },
+        "mass": {
+          "type": "number",
+          "description": "Mass in kg."
+        },
+        "radius": {
+          "type": "number",
+          "description": "Shield radius / half-width in meters."
+        }
+      },
+      "required": [
+        "sourcePath",
+        "key",
+        "kind",
+        "grip",
+        "tip"
+      ],
+      "additionalProperties": false
     }
   }
 ]

@@ -349,6 +349,18 @@ export interface BotHold {
   loop?: ClipState
 }
 
+/** Clone an embedded character material so per-entity selection tint never mutates the template. */
+function cloneCharacterMaterial(mat: THREE.Material): THREE.Material {
+  const cloned = mat.clone()
+  const std = cloned as THREE.MeshStandardMaterial
+  if (std.isMeshStandardMaterial) {
+    // Blockout has no scene.environment IBL; high metalness turns dark without an env map.
+    if (std.metalness > 0.25) std.metalness = 0.25
+    if (std.roughness < 0.45) std.roughness = 0.45
+  }
+  return cloned
+}
+
 /** A bot's visual, or null while its library template isn't loaded. */
 export function buildMocapPerson(
   assetId: string,
@@ -403,23 +415,32 @@ export function buildMocapPerson(
   })
   const skinned: THREE.SkinnedMesh[] = []
   model.traverse((o) => {
-    const mesh = o as THREE.SkinnedMesh
-    if (!mesh.isSkinnedMesh) return
-    // Fork (natural-motion): a bulky bot's skin.
-    if (m.w !== undefined && m.w !== 1) mesh.geometry = inflatedSkin(mesh, m.w)
-    skinned.push(mesh)
-    const color = /joint/i.test(mesh.name) ? JOINT : BODY
-    mesh.material = new THREE.MeshPhongMaterial({ color, specular: 0x2c2c2c, shininess: 36 })
-    mesh.userData.origColor = color
+    const mesh = o as THREE.Mesh
+    if (!mesh.isMesh) return
+    const skinnedMesh = (o as THREE.SkinnedMesh).isSkinnedMesh ? (o as THREE.SkinnedMesh) : null
+    if (skinnedMesh) {
+      // Fork (natural-motion): a bulky bot's skin.
+      if (m.w !== undefined && m.w !== 1) skinnedMesh.geometry = inflatedSkin(skinnedMesh, m.w)
+      skinned.push(skinnedMesh)
+    }
+    if (t.textured) {
+      mesh.material = Array.isArray(mesh.material) ? mesh.material.map(cloneCharacterMaterial) : cloneCharacterMaterial(mesh.material)
+    } else {
+      const color = /joint/i.test(mesh.name) ? JOINT : BODY
+      mesh.material = new THREE.MeshPhongMaterial({ color, specular: 0x2c2c2c, shininess: 36 })
+      mesh.userData.origColor = color
+    }
     mesh.castShadow = true
     mesh.receiveShadow = true
-    // The bind-pose bounds don't hold a posed body.
-    mesh.frustumCulled = false
-    // Fork (fight-speed): its sphere from the bones (bonesSphere), not every vertex skinned on the CPU.
-    const reach = boneReach(mesh)
-    if (reach) mesh.computeBoundingSphere = (): void => bonesSphere(mesh, reach)
-    // Fork (main-thread): its box, three's own, without three's per-vertex matrix products (skinnedBox).
-    mesh.computeBoundingBox = (): void => skinnedBox(mesh)
+    if (skinnedMesh) {
+      // The bind-pose bounds don't hold a posed body.
+      skinnedMesh.frustumCulled = false
+      // Fork (fight-speed): its sphere from the bones (bonesSphere), not every vertex skinned on the CPU.
+      const reach = boneReach(skinnedMesh)
+      if (reach) skinnedMesh.computeBoundingSphere = (): void => bonesSphere(skinnedMesh, reach)
+      // Fork (main-thread): its box, three's own, without three's per-vertex matrix products (skinnedBox).
+      skinnedMesh.computeBoundingBox = (): void => skinnedBox(skinnedMesh)
+    }
   })
   group.updateMatrixWorld(true)
   const hipsParentInv = new THREE.Matrix4().copy(root.matrixWorld).invert().multiply(core[0]!.parent!.matrixWorld).invert()

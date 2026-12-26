@@ -290,9 +290,27 @@ export const ASSET_CATALOG: AssetSpec[] = [
 ]
 
 const byId = new Map(ASSET_CATALOG.map((a) => [a.id, a]))
+/** Fork (custom avatars): dynamically registered mocap characters from the local library. */
+const dynamicAssets = new Map<string, AssetSpec>()
+
+export function registerDynamicAsset(spec: AssetSpec): void {
+  dynamicAssets.set(spec.id, spec)
+}
+
+export function clearDynamicAssets(prefix?: string): void {
+  if (!prefix) {
+    dynamicAssets.clear()
+    return
+  }
+  for (const id of dynamicAssets.keys()) if (id.startsWith(prefix)) dynamicAssets.delete(id)
+}
+
+export function allAssets(): AssetSpec[] {
+  return dynamicAssets.size === 0 ? ASSET_CATALOG : [...ASSET_CATALOG, ...dynamicAssets.values()]
+}
 
 export function assetSpec(assetId: string): AssetSpec {
-  const spec = byId.get(assetId)
+  const spec = byId.get(assetId) ?? dynamicAssets.get(assetId)
   if (spec) return spec
   // Custom imports and unknown ids degrade gracefully to a person-scale box.
   return {

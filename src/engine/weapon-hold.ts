@@ -36,7 +36,7 @@ import { jointLocals, mocapPose, poseFramesOf, type MocapDims, type MocapPose } 
 import { qconj, qmul, qnorm, qrot, qslerp, qswing, qtoM3, type Quat } from './mocap/quat'
 import { BONE_INDEX, MOCAP_BONES, type MocapBone } from './mocap/rig'
 import { weaponPieces } from './weapon-shape'
-import { weaponRotation, type Hand, type HandFrame, type M3, type WeaponSpec } from './weapons'
+import { shieldCarryWeight, weaponRotation, type Hand, type HandFrame, type M3, type WeaponSpec } from './weapons'
 import type { PersonDims } from './skeleton'
 import type { ClipState, GaitId, V3 } from './types'
 
@@ -126,6 +126,12 @@ interface RulePoint {
 }
 
 const POINTS = new Map<string, RulePoint[]>()
+
+/** Drop cached hold-clearance samples when a custom held-prop GLB is registered or cleared. */
+export function clearWeaponHoldPoints(assetId?: string): void {
+  if (assetId) POINTS.delete(assetId)
+  else POINTS.clear()
+}
 
 function rulePoints(assetId: string): RulePoint[] {
   let out = POINTS.get(assetId)
@@ -356,8 +362,8 @@ function qaxis(a: V3, angle: number): Quat {
  * lies outside the body the arm is beside. Identity for anything else, or
  * when the disc's centre sits on the forearm's line through the spine.
  */
-function faceOut(spec: WeaponSpec, pose: MocapPose, palm: V3, handRot: M3, R: M3, scale: number): Quat {
-  if (spec.kind !== 'shield') return QI
+function faceOut(spec: WeaponSpec, pose: MocapPose, palm: V3, handRot: M3, R: M3, scale: number, carry = 0): Quat {
+  if (spec.kind !== 'shield' || carry >= 1) return QI
   const a = { x: handRot[1], y: handRot[4], z: handRot[7] }
   const face = { x: -R[2], y: -R[5], z: -R[8] }
   const d = { x: spec.tip.x - spec.grip.x, y: spec.tip.y - spec.grip.y, z: spec.tip.z - spec.grip.z }
@@ -374,7 +380,7 @@ function faceOut(spec: WeaponSpec, pose: MocapPose, palm: V3, handRot: M3, R: M3
   if (ol < 1e-3) return QI
   const n = { x: out.x / ol, y: out.y / ol, z: out.z / ol }
   const cr = { x: face.y * n.z - face.z * n.y, y: face.z * n.x - face.x * n.z, z: face.x * n.y - face.y * n.x }
-  const angle = Math.atan2(cr.x * a.x + cr.y * a.y + cr.z * a.z, face.x * n.x + face.y * n.y + face.z * n.z)
+  const angle = Math.atan2(cr.x * a.x + cr.y * a.y + cr.z * a.z, face.x * n.x + face.y * n.y + face.z * n.z) * (1 - carry)
   return qaxis(a, angle)
 }
 
@@ -420,7 +426,8 @@ function holdSolve(m: MocapDims, pose: MocapPose, spec: WeaponSpec, hand: Hand, 
     const c = qrot(G, { x: s.c.x * m.k, y: s.c.y * m.k, z: s.c.z * m.k })
     return Math.hypot(P.x + c.x - palm.x, P.y + c.y - palm.y, P.z + c.z - palm.z) <= reach + s.rho * m.k + NEAR
   })
-  const rest = faceOut(spec, pose, palm, wrist.r, R, scale)
+  const carry = spec.shieldCarry ? shieldCarryWeight({ hand: palm, handRot: wrist.r, shoulder: fr[hand === 'L' ? 'shoulderL' : 'shoulderR'].p, torso: fr.torso.r }) : 0
+  const rest = faceOut(spec, pose, palm, wrist.r, R, scale, carry)
   const starts = !wedge && prev ? [qslerp(toPose(prev), rest, relax)] : prev ? [qslerp(toPose(prev), rest, relax), rest, QI] : [rest, QI]
   if (bones.length === 0) return { q: toHand(starts[0]!), worst: -Infinity }
   let best: { q: Quat; worst: number; reach: number } | null = null

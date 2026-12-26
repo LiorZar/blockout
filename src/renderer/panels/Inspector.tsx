@@ -37,8 +37,8 @@ import type {
   Shot
 } from '@engine/types'
 import { LABEL_SWATCHES } from '@engine/palette'
-import { WEAPON_SPECS, canHoldWeapons, weaponSpec } from '@engine/weapons'
-import { ASSET_CATALOG, assetSpec } from '@engine/assets'
+import { allWeaponSpecs, canHoldWeapons, weaponSpec } from '@engine/weapons'
+import { allAssets, assetSpec } from '@engine/assets'
 import { assetListed, useMocapLoaded } from '../mocap/library'
 import { clipMotionPresets, motionClip, motionRun, playsClips, seatSpots } from '@engine/mocap/library-clips'
 import { mocapClip } from '@engine/mocap/clip'
@@ -632,7 +632,7 @@ function EntityInspector({
               title="The body this person renders and moves with: classic, studio mannequin, or a Mixamo mocap bot (when the library is installed). Marks and poses stay."
               onChange={(e) => editEntity('body', (en) => (en.assetId = e.target.value))}
             >
-              {ASSET_CATALOG.filter((a) => a.category === 'people' && (assetListed(a.id) || a.id === entity.assetId)).map((a) => (
+              {allAssets().filter((a) => a.category === 'people' && (assetListed(a.id) || a.id === entity.assetId)).map((a) => (
                 <option key={a.id} value={a.id}>
                   {a.name}
                 </option>
@@ -759,6 +759,85 @@ function EntityInspector({
             Hide in exports
           </label>
         </div>
+        {entity.assetId.startsWith('custom.') && (
+          <>
+            <div className="field">
+              <label>
+                <input
+                  type="checkbox"
+                  checked={entity.unlit === true || entity.additive === true || (typeof entity.glow === 'number' && entity.glow > 0)}
+                  onChange={(e) => {
+                    const on = e.target.checked
+                    editEntity('effect unlit', (en) => {
+                      if (on) en.unlit = true
+                      else {
+                        delete en.unlit
+                        delete en.glow
+                        delete en.additive
+                      }
+                    })
+                  }}
+                  style={{ width: 'auto', marginRight: 6 }}
+                />
+                Unlit / glowing effect (no shadow)
+              </label>
+            </div>
+            <div className="field">
+              <label>
+                <input
+                  type="checkbox"
+                  checked={entity.noShadow === true || entity.unlit === true || entity.additive === true || (typeof entity.glow === 'number' && entity.glow > 0)}
+                  disabled={entity.unlit === true || entity.additive === true || (typeof entity.glow === 'number' && entity.glow > 0)}
+                  onChange={(e) => {
+                    const on = e.target.checked
+                    editEntity('effect no shadow', (en) => {
+                      if (on) en.noShadow = true
+                      else delete en.noShadow
+                    })
+                  }}
+                  style={{ width: 'auto', marginRight: 6 }}
+                />
+                No shadow
+              </label>
+            </div>
+            <div className="field">
+              <label>
+                <input
+                  type="checkbox"
+                  checked={entity.additive === true}
+                  onChange={(e) => {
+                    const on = e.target.checked
+                    editEntity('effect additive', (en) => {
+                      if (on) en.additive = true
+                      else delete en.additive
+                    })
+                  }}
+                  style={{ width: 'auto', marginRight: 6 }}
+                />
+                Additive glow
+              </label>
+            </div>
+            {(entity.unlit === true || entity.additive === true || (typeof entity.glow === 'number' && entity.glow > 0)) && (
+              <div className="field">
+                <label>Glow ({(entity.glow ?? 1).toFixed(1)}×)</label>
+                <input
+                  type="range"
+                  min={0.5}
+                  max={4.0}
+                  step={0.1}
+                  value={entity.glow ?? 1}
+                  onChange={(e) => {
+                    const v = num(e.target.value)
+                    if (v !== null)
+                      editEntity('effect glow', (en) => {
+                        en.glow = v
+                      })
+                  }}
+                />
+              </div>
+            )}
+          </>
+        )}
       </div>
 
       {isPerson && <PoseSection entity={entity} editEntity={editEntity} />}
@@ -1260,7 +1339,7 @@ function ArmSection({ scene, entity }: { scene: Scene; entity: Entity }): JSX.El
           }}
         >
           <option value="">— choose a weapon —</option>
-          {WEAPON_SPECS.map((w) => (
+          {allWeaponSpecs().map((w) => (
             <option key={w.assetId} value={w.assetId}>
               {assetSpec(w.assetId).name}
             </option>

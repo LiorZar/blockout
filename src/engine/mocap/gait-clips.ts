@@ -18,7 +18,7 @@
 import type { GaitId } from '../types'
 import { clipPose, clipSample, mocapClip, mocapClipPose, mocapClipVersion, poseLowY, type MocapClip } from './clip'
 import type { MocapDims, MocapPose } from './fk'
-import { mocapVersion } from './registry'
+import { mocapBodyMeta, mocapVersion } from './registry'
 import { BONE_INDEX, type MocapBone, type MocapPoint, type MocapRig } from './rig'
 
 /** The library loop of each gait (still, moving where they differ, and on a seat prop for the sit). */
@@ -51,7 +51,8 @@ export function gaitClipId(assetId: string, gait: GaitId, speed: number, seated 
   const g = TRAVELS.has(gait) && speed < STILL ? 'stand' : gait
   const spec = GAIT_CLIPS[g]
   const key = g === 'crouch' && speed >= STILL ? spec.moving! : seated && spec.seated ? spec.seated : spec.still
-  const id = BODY_CLIPS[assetId]?.[key] ?? key
+  const bodyKey = BODY_CLIPS[assetId]?.[key] ?? (mocapBodyMeta(assetId)?.body === 'female' ? BODY_CLIPS['person.mocapFemale']?.[key] : undefined)
+  const id = bodyKey ?? key
   return mocapClip(id) ? id : mocapClip(key) ? key : undefined
 }
 

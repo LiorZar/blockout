@@ -18,11 +18,12 @@
  * PURE: no DOM / three.js / Electron.
  */
 
-import { assetSpec } from './assets'
+import { assetSpec, clearDynamicAssets, registerDynamicAsset } from './assets'
 import { LABEL_COLOR_NAMES } from './palette'
 import { armZ, personDims, poseFrames, restTurn, toWorld, type PersonDims } from './skeleton'
 import type { ClipState, Entity, EntityState, HeldBy, V3 } from './types'
-import { easedRigLift, heldRotation, holdArm, holdLoop, liftJoints, rigLift } from './weapon-hold'
+import { clearWeaponHoldPoints, easedRigLift, heldRotation, holdArm, holdLoop, liftJoints, rigLift } from './weapon-hold'
+import { clearCustomWeaponPieces, defaultWeaponPieces, registerCustomWeaponPieces, type WeaponPiece } from './weapon-shape'
 import { clearArm } from './collide/clear-arm'
 
 export type Hand = HeldBy['hand']
@@ -66,6 +67,12 @@ export interface WeaponSpec {
    * the hip (`carryWeight`).
    */
   carry?: { down: number; across: number }
+  /**
+   * Custom shield low side-carry at rest/walk (fork): upright with outer boss
+   * facing outward (`yaw` rad forward of pure side). Takes over when the arm
+   * hangs at the side (`shieldCarryWeight`); raised guards/blocks keep `rot`.
+   */
+  shieldCarry?: { yaw: number }
   /**
    * A one-handed carry at rest (spear, staff): the off hand only takes the
    * support point as the holding arm leaves its idle pose. At rest it can't
@@ -210,6 +217,14 @@ const LEVEL_HOLD: M3 = columns(v(0, 0, -1), v(0, 1, 0))
 /** A shield built standing (−Z its face): strapped along the forearm, its face on the pinky side. */
 const SHIELD_HOLD: M3 = columns(v(0, 1, 0), v(0, 0, -1))
 
+/**
+ * An upright shield GLB (pointed bottom / ground at y = 0, arched top at +Y,
+ * outer face at −Z, inner handle at +Z): in raised guard the wrist (−Y) is
+ * above the elbow (+Y), so Model +Y maps to Hand −Y (top stays UP) and Model
+ * −Z maps to Hand +Z (boss faces the attacker).
+ */
+const UPRIGHT_SHIELD_HOLD: M3 = columns(v(0, -1, 0), v(0, 0, -1))
+
 /** Blade angle off the thumb axis: a thrust ends level, a slash follows through, the point hangs low at rest. */
 const BLADE = 1.2
 
@@ -270,6 +285,9 @@ const GUARD_IDLE = { shoulderRX: 0, shoulderRZ: -0.2, elbowR: 0.65 }
  */
 const LONG_GUN_IDLE = { shoulderRX: 0.42, shoulderRZ: -0.27, elbowR: 1.64 }
 const LONG_GUN_CARRY = { down: (40 * Math.PI) / 180, across: (70 * Math.PI) / 180 }
+/** Custom shields at rest / walk (fork): arm hangs low at the side, shield upright with outer boss facing outward. */
+const SHIELD_CARRY_IDLE = { shoulderRX: -0.06, shoulderRZ: 0.16, elbowR: 0.45 }
+const SHIELD_CARRY = { yaw: (20 * Math.PI) / 180 }
 
 /**
  * How far each model is lifted (m) so it rests on the floor unheld, its
@@ -332,11 +350,149 @@ export const WEAPON_SPECS: WeaponSpec[] = [
 ].map(onFloor)
 
 const SPEC_BY_ID = new Map(WEAPON_SPECS.map((w) => [w.assetId, w]))
+const GLOBAL_CUSTOM_SPECS = new Map<string, { spec: WeaponSpec; meta: CustomWeaponMeta }>()
+const PROJECT_CUSTOM_SPECS = new Map<string, { spec: WeaponSpec; meta: CustomWeaponMeta }>()
+const CUSTOM_SPECS = new Map<string, WeaponSpec>()
+let customWeaponsVersion = 0
+
+function rebuildCustomWeapons(): void {
+  CUSTOM_SPECS.clear()
+  clearCustomWeaponPieces()
+  clearDynamicAssets(CUSTOM_PROP_PREFIX)
+  clearWeaponHoldPoints()
+  const applyEntry = (spec: WeaponSpec, meta: CustomWeaponMeta): void => {
+    CUSTOM_SPECS.set(spec.assetId, spec)
+    registerDynamicAsset({
+      id: spec.assetId,
+      name: meta.name,
+      category: 'weapons',
+      height: meta.height,
+      footprint: spec.kind === 'shield' ? 0.35 : 0.18,
+      speedScale: 1,
+      motion: 'static',
+      promptNoun: meta.name.toLowerCase()
+    })
+    if (meta.pieces) registerCustomWeaponPieces(spec.assetId, meta.pieces)
+  }
+  for (const { spec, meta } of GLOBAL_CUSTOM_SPECS.values()) applyEntry(spec, meta)
+  // Project-bundled custom props override same-key machine-local global entries.
+  for (const { spec, meta } of PROJECT_CUSTOM_SPECS.values()) applyEntry(spec, meta)
+  customWeaponsVersion++
+}
+
+export function customWeaponVersion(): number {
+  return customWeaponsVersion
+}
+
+export const CUSTOM_PROP_PREFIX = 'prop.custom.'
+
+export function isCustomPropAsset(assetId: string): boolean {
+  return assetId.startsWith(CUSTOM_PROP_PREFIX)
+}
+
+export interface CustomWeaponMeta {
+  name: string
+  height: number
+  pieces?: WeaponPiece[]
+}
+
+export interface CustomPropInput {
+  assetId: string
+  kind: 'sword' | 'staff' | 'club' | 'knife' | 'axe' | 'shield' | 'kiteShield' | 'buckler'
+  hand?: Hand
+  twoHanded?: boolean
+  grip: V3
+  tip: V3
+  support?: V3
+  mass?: number
+}
+
+const DEFAULT_CUSTOM_MASS: Record<CustomPropInput['kind'], number> = {
+  sword: 1.0,
+  staff: 1.5,
+  club: 1.1,
+  knife: 0.25,
+  axe: 2.0,
+  shield: 3.0,
+  kiteShield: 4.5,
+  buckler: 1.5
+}
+
+/** Build a pure WeaponSpec for a custom held-prop GLB following held-props.md. */
+export function buildCustomWeaponSpec(p: CustomPropInput): WeaponSpec {
+  const mass = p.mass ?? DEFAULT_CUSTOM_MASS[p.kind]
+  if (p.kind === 'shield' || p.kind === 'kiteShield' || p.kind === 'buckler') {
+    const defaultHand: Hand = p.hand ?? (p.kind === 'buckler' ? 'R' : 'L')
+    return {
+      assetId: p.assetId,
+      kind: 'shield',
+      mount: 'hand',
+      strike: 'bash',
+      twoHanded: false,
+      defaultHand,
+      grip: p.grip,
+      tip: p.tip,
+      aim: FWD,
+      rot: UPRIGHT_SHIELD_HOLD,
+      idle: SHIELD_CARRY_IDLE,
+      shieldCarry: SHIELD_CARRY,
+      mass
+    }
+  }
+  const isStaff = p.kind === 'staff'
+  const isClub = p.kind === 'club'
+  const twoHanded = p.twoHanded ?? isStaff
+  const kind: WeaponKind = isStaff ? 'polearm' : isClub ? 'blunt' : 'blade'
+  const strike: WeaponStrike = isStaff || isClub ? 'blunt' : p.kind === 'knife' ? 'point' : 'edge'
+  return {
+    assetId: p.assetId,
+    kind,
+    mount: 'hand',
+    strike,
+    twoHanded,
+    defaultHand: p.hand ?? 'R',
+    grip: p.grip,
+    tip: p.tip,
+    aim: UP,
+    ...(p.support ? { support: p.support } : {}),
+    ...(isStaff ? { restOneHanded: true } : {}),
+    rot: bladeHold(BLADE),
+    idle: isStaff ? SHAFT_IDLE : twoHanded ? GUARD_IDLE : BLADE_IDLE,
+    mass
+  }
+}
+
+/** Register a custom held-prop GLB in the engine weapon & asset catalogs. */
+export function registerCustomWeapon(spec: WeaponSpec, meta: CustomWeaponMeta, scope: 'global' | 'project' = 'global'): void {
+  const bucket = scope === 'project' ? PROJECT_CUSTOM_SPECS : GLOBAL_CUSTOM_SPECS
+  bucket.set(spec.assetId, { spec, meta })
+  rebuildCustomWeapons()
+}
+
+/** Drop only project-scoped custom weapons (restoring any shadowed global entries). */
+export function clearProjectCustomWeapons(): void {
+  if (PROJECT_CUSTOM_SPECS.size === 0) return
+  PROJECT_CUSTOM_SPECS.clear()
+  rebuildCustomWeapons()
+}
+
+export function clearCustomWeapons(): void {
+  GLOBAL_CUSTOM_SPECS.clear()
+  PROJECT_CUSTOM_SPECS.clear()
+  rebuildCustomWeapons()
+}
+
+/** Built-in and custom held-prop weapon specs. */
+export function allWeaponSpecs(): WeaponSpec[] {
+  return CUSTOM_SPECS.size === 0 ? WEAPON_SPECS : [...WEAPON_SPECS, ...CUSTOM_SPECS.values()]
+}
 
 /** The weapon spec for an asset, or undefined when it can't be held. */
 export function weaponSpec(assetId: string): WeaponSpec | undefined {
-  return SPEC_BY_ID.get(assetId)
+  return SPEC_BY_ID.get(assetId) ?? CUSTOM_SPECS.get(assetId)
 }
+
+export { defaultWeaponPieces }
 
 /** Only the person rig has hands. */
 export function canHoldWeapons(assetId: string): boolean {
@@ -393,7 +549,18 @@ const perp = (a: V3, axis: V3): V3 => sub(a, scale(axis, dotv(a, axis)))
  */
 export function weaponRotation(spec: WeaponSpec, side: Hand, frame: { hand: V3; handRot: M3; shoulder: V3; torso?: M3 }): M3 {
   const rigid = mul(frame.handRot, holdTransform(spec, side, 1).r)
-  if (spec.mount === 'hand') return rigid
+  if (spec.mount === 'hand') {
+    const k = spec.shieldCarry && frame.torso ? shieldCarryWeight(frame) : 0
+    if (k <= 0) return rigid
+    const c = shieldCarryAxes(spec.shieldCarry!, side, frame.torso!)
+    if (k >= 1) return columns(c.up, scale(c.boss, -1))
+    const sBoss = v(-rigid[2], -rigid[5], -rigid[8])
+    const sUp = v(rigid[1], rigid[4], rigid[7])
+    const boss = unit(add(scale(sBoss, 1 - k), scale(c.boss, k)))
+    let up0 = perp(add(scale(sUp, 1 - k), scale(c.up, k)), boss)
+    if (len(up0) < 1e-6) up0 = perp(v(0, 1, 0), boss)
+    return columns(unit(up0), scale(boss, -1))
+  }
   const s = shoulderAxes(spec, frame, rigid)
   const k = spec.carry && frame.torso ? carryWeight(frame) : 0
   if (k <= 0) return columns(s.up, scale(s.dir, -1))
@@ -419,6 +586,40 @@ function carryWeight(frame: { hand: V3; shoulder: V3; torso?: M3 }): number {
   const level = Math.hypot(frame.torso[2], frame.torso[8])
   const u = clamp((drop - CARRY_FROM) / (CARRY_AT - CARRY_FROM), 0, 1) * clamp((level - 0.3) / 0.3, 0, 1)
   return u * u * (3 - 2 * u)
+}
+
+/** Custom shield low-carry trigger: hand dropped beside the hip AND forearm hanging down. */
+const SHIELD_CARRY_DROP_FROM = (48 * Math.PI) / 180
+const SHIELD_CARRY_DROP_AT = (60 * Math.PI) / 180
+const SHIELD_CARRY_DOWN_FROM = 0.45
+const SHIELD_CARRY_DOWN_AT = 0.72
+
+/**
+ * How far a custom shield is carried low at the side (0 raised guard/block,
+ * 1 hanging upright at the side in stand/walk). Requires both the hand down
+ * beside the hip and the forearm pointing down (`handRot[4] > 0`, wrist below
+ * elbow), so any raised guard or waist-height block keeps `UPRIGHT_SHIELD_HOLD`.
+ */
+export function shieldCarryWeight(frame: { hand: V3; handRot: M3; shoulder: V3; torso?: M3 }): number {
+  if (!frame.torso) return 0
+  const d = sub(frame.hand, frame.shoulder)
+  const drop = Math.atan2(-d.y, Math.hypot(d.x, d.z))
+  const down = frame.handRot[4]
+  const level = Math.hypot(frame.torso[2], frame.torso[8])
+  const uDrop = clamp((drop - SHIELD_CARRY_DROP_FROM) / (SHIELD_CARRY_DROP_AT - SHIELD_CARRY_DROP_FROM), 0, 1)
+  const uDown = clamp((down - SHIELD_CARRY_DOWN_FROM) / (SHIELD_CARRY_DOWN_AT - SHIELD_CARRY_DOWN_FROM), 0, 1)
+  const u = Math.min(uDrop, uDown) * clamp((level - 0.3) / 0.3, 0, 1)
+  return u * u * (3 - 2 * u)
+}
+
+/** Custom shield low-carry axes: Model +Y straight up, outer boss (-Z) facing outward (+yaw forward). */
+function shieldCarryAxes(carry: { yaw: number }, side: Hand, torso: M3): { boss: V3; up: V3 } {
+  const fwd = unit(v(-torso[2], 0, -torso[8]))
+  const out = scale(v(-fwd.z, 0, fwd.x), side === 'R' ? 1 : -1)
+  return {
+    boss: unit(add(scale(out, Math.cos(carry.yaw)), scale(fwd, Math.sin(carry.yaw)))),
+    up: v(0, 1, 0)
+  }
 }
 
 /** The carry's barrel and top directions: off the torso's level forward, upright. */
@@ -574,6 +775,8 @@ function validHold(entity: Entity, byId: Map<string, Entity>): { spec: WeaponSpe
 /**
  * Forward-migrate `heldBy` (schema.ts): drop malformed, dangling and
  * impossible holds, and keep only the first weapon in each hand.
+ * Unloaded `prop.custom.*` holds stay intact when structurally valid so
+ * saved projects don't lose custom holds before the mocap library loads.
  */
 export function sanitizeHolds(entities: Entity[]): void {
   const byId = new Map(entities.map((e) => [e.id, e]))
@@ -581,8 +784,16 @@ export function sanitizeHolds(entities: Entity[]): void {
   for (const entity of entities) {
     const raw = (entity as { heldBy?: unknown }).heldBy
     if (raw === undefined) continue
-    const ok =
-      typeof raw === 'object' && raw !== null && typeof (raw as HeldBy).entityId === 'string' && validHold(entity, byId)
+    const h = typeof raw === 'object' && raw !== null ? (raw as Partial<HeldBy>) : null
+    const holder = h && typeof h.entityId === 'string' ? byId.get(h.entityId) : undefined
+    const pendingCustom =
+      !!holder &&
+      holder.id !== entity.id &&
+      canHoldWeapons(holder.assetId) &&
+      (h?.hand === 'L' || h?.hand === 'R') &&
+      isCustomPropAsset(entity.assetId) &&
+      !weaponSpec(entity.assetId)
+    const ok = !!h && typeof h.entityId === 'string' && (pendingCustom || !!validHold(entity, byId))
     const slot = ok ? `${entity.heldBy!.entityId}:${entity.heldBy!.hand}` : ''
     if (!ok || taken.has(slot)) {
       delete entity.heldBy

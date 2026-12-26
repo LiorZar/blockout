@@ -11,7 +11,9 @@
  * in meters, angles in radians unless suffixed Deg.
  */
 
+import type { ProjectCast } from './cast'
 import type { ShotSpec } from './shot'
+export type { CastCharacterEntry, CastPropEntry, CustomPropKind, ProjectCast } from './cast'
 
 export interface V3 {
   x: number
@@ -106,6 +108,14 @@ export interface Entity {
   attachedLocal?: { x: number; y: number; z: number; rotY: number }
   /** Hide this entity in every export pass (still visible in the editor). */
   excludeFromExport?: boolean
+  /** Fork (fx-style): draw custom model unlit (flat/self-lit, ignores scene lights and shadows). */
+  unlit?: boolean
+  /** Fork (fx-style): disable castShadow and receiveShadow on this entity. */
+  noShadow?: boolean
+  /** Fork (fx-style): brightness multiplier for unlit/glowing effects (0.1..10; implies unlit + noShadow). */
+  glow?: number
+  /** Fork (fx-style): additive blending for light/energy effects (implies unlit + noShadow). */
+  additive?: boolean
   /**
    * Fork (weapons): this weapon is in a person's hand and follows it through
    * every motion (src/engine/weapons.ts). Wins over marks and marriages; a
@@ -634,6 +644,8 @@ export interface ProjectDoc {
   settings: {
     defaultProfileId: string
   }
+  /** Fork (project-cast): custom rigged characters and held props bundled under cast/. */
+  cast?: ProjectCast
   scenes: Scene[]
 }
 

@@ -38,7 +38,7 @@ function bindWorlds(root: THREE.Object3D): Map<string, THREE.Matrix4> {
     if (!mesh.isSkinnedMesh) return
     mesh.skeleton.bones.forEach((b, i) => {
       const name = mixamoName(b.name)
-      if (!out.has(name)) out.set(name, mesh.skeleton.boneInverses[i]!.clone().invert())
+      if (!out.has(name)) out.set(name, mesh.bindMatrix.clone().multiply(mesh.skeleton.boneInverses[i]!.clone().invert()))
     })
   })
   return out

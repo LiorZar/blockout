@@ -11,7 +11,8 @@ import { clearCoverage } from '@engine/fight/coverage-clear'
 import { withViews } from '@engine/fight/coverage-memo'
 import { solveFight } from '@engine/fight/solve'
 import { registerMocapClip } from '@engine/mocap/clip'
-import { registerMocapBody } from '@engine/mocap/registry'
+import { clearProjectMocapBodies, registerMocapBody } from '@engine/mocap/registry'
+import { clearProjectCustomWeapons, registerCustomWeapon } from '@engine/weapons'
 import type { FightWorkerReply, FightWorkerRequest } from './fight-offthread'
 
 const ctx = self as unknown as { onmessage: ((e: MessageEvent<FightWorkerRequest>) => void) | null; postMessage(m: FightWorkerReply): void }
@@ -26,10 +27,15 @@ ctx.onmessage = (e) => {
   if (m.kind !== 'solve' && m.kind !== 'cover') {
     if (broken) return
     try {
-      if (m.kind === 'body') registerMocapBody(m.assetId, m.src)
-      else registerMocapClip(m.id, m.src)
+      if (m.kind === 'body') registerMocapBody(m.assetId, m.src, m.meta, m.scope)
+      else if (m.kind === 'weapon') registerCustomWeapon(m.spec, m.meta, m.scope)
+      else if (m.kind === 'clearProject') {
+        clearProjectMocapBodies()
+        clearProjectCustomWeapons()
+      } else registerMocapClip(m.id, m.src)
     } catch (err) {
-      broken = `registering ${m.kind === 'body' ? m.assetId : m.id}: ${message(err)}`
+      const label = m.kind === 'body' ? m.assetId : m.kind === 'weapon' ? m.spec.assetId : m.kind === 'clearProject' ? 'project' : m.id
+      broken = `registering ${m.kind} ${label}: ${message(err)}`
     }
     return
   }

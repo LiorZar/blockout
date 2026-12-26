@@ -47,8 +47,59 @@ const PIECES: Record<string, WeaponPiece[]> = {
   'prop.bow': [c(0, 0.65, 0, 0, 0.85, 0, 0.025), c(0, 0.86, 0, 0, 1.433, 0.177, 0.013), c(0, 0.64, 0, 0, 0.067, 0.177, 0.013), c(0, 0.067, 0.177, 0, 1.433, 0.177, 0.004)]
 }
 
+const CUSTOM_PIECES = new Map<string, WeaponPiece[]>()
+
+/** Register collision capsules (model frame) for a custom held-prop GLB. */
+export function registerCustomWeaponPieces(assetId: string, pieces: WeaponPiece[]): void {
+  CUSTOM_PIECES.set(assetId, pieces)
+  SAMPLES.delete(assetId)
+}
+
+export function clearCustomWeaponPieces(): void {
+  for (const id of CUSTOM_PIECES.keys()) SAMPLES.delete(id)
+  CUSTOM_PIECES.clear()
+}
+
+/** Generate default model-frame collision capsules for a custom prop GLB. */
+export function defaultWeaponPieces(kind: 'sword' | 'staff' | 'club' | 'knife' | 'axe' | 'shield' | 'kiteShield' | 'buckler', grip: V3, tip: V3, height: number, radius?: number): WeaponPiece[] {
+  if (kind === 'buckler' || kind === 'shield') {
+    const rad = radius ?? (kind === 'buckler' ? 0.23 : 0.35)
+    const cy = tip.y
+    const step = 0.05
+    const n = Math.max(1, Math.floor(rad / step))
+    const out: WeaponPiece[] = []
+    for (let k = -n; k <= n; k++) {
+      const dy = k * step
+      const h = Math.sqrt(Math.max(0, rad * rad - dy * dy))
+      if (h > 0.01) out.push(c(-h, cy + dy, 0, h, cy + dy, 0, 0.02))
+    }
+    return out
+  }
+  if (kind === 'kiteShield') {
+    const rad = radius ?? 0.34
+    const topY = Math.max(height, tip.y + 0.35)
+    const wideY = topY - rad
+    const step = 0.09
+    const out: WeaponPiece[] = []
+    for (let y = 0.06; y <= topY - 0.02; y += step) {
+      const h = y >= wideY ? Math.sqrt(Math.max(0, rad * rad - (y - wideY) ** 2)) : rad * Math.max(0.08, y / Math.max(0.05, wideY))
+      out.push(c(-h, y, 0, h, y, 0, 0.025))
+    }
+    return out
+  }
+  const r = kind === 'club' || kind === 'axe' ? 0.028 : 0.018
+  const base: WeaponPiece[] = [c(grip.x, Math.min(0.02, grip.y), grip.z, tip.x, tip.y, tip.z, r)]
+  if (kind === 'sword') {
+    const gy = grip.y + 0.065
+    base.push(c(-0.07, gy, 0, 0.07, gy, 0, 0.02))
+  }
+  return base
+}
+
 /** A weapon's capsules in its model frame (on the floor, as `weaponRestLift` lifts the model); [] for anything else. */
 export function weaponPieces(assetId: string): WeaponPiece[] {
+  const custom = CUSTOM_PIECES.get(assetId)
+  if (custom) return custom
   const y = weaponRestLift(assetId)
   return (PIECES[assetId] ?? []).map((p) => ({ a: { ...p.a, y: p.a.y + y }, b: { ...p.b, y: p.b.y + y }, r: p.r }))
 }

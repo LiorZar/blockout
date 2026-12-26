@@ -50,8 +50,8 @@ function digest(value: unknown, nudge = (x: number) => x): string {
   return createHash('sha256').update(text).digest('hex').slice(0, 16)
 }
 
-function solve(name: string, pair: string[]): unknown {
-  const parsed = parseFightScript(SCRIPTS[name], ['A', 'B'])
+function solve(name: string, pair: [string, string]): unknown {
+  const parsed = parseFightScript(SCRIPTS[name]!, ['A', 'B'])
   if (!('beats' in parsed)) throw new Error(parsed.error)
   const fight = { id: 'f', name: 'f', fighterIds: ['a', 'b'], beats: parsed.beats, startT: 0.4, origin: { x: 0, z: 0, heading: 0 }, beatGap: 0.35, exaggeration: 1.5 } as unknown as FightDoc
   const armed = name === 'weapons'
@@ -75,9 +75,10 @@ describe('fights on every body but a loaded bot are unchanged', { timeout: 30_00
   it('moving every number by 1 ulp (the x64 / arm64 difference) leaves the hash alone', () => {
     const up = (x: number): number => x * (1 + Number.EPSILON)
     const down = (x: number): number => x * (1 - Number.EPSILON)
+    const base = PAIRS[0]!
     for (const name of Object.keys(SCRIPTS)) {
-      const sol = solve(name, PAIRS[0])
-      const expected = BEFORE[`${name}|${PAIRS[0][0]}`]
+      const sol = solve(name, base)
+      const expected = BEFORE[`${name}|${base[0]}`]
       expect(digest(sol, up), `${name} up`).toBe(expected)
       expect(digest(sol, down), `${name} down`).toBe(expected)
       expect(digest(sol, (x) => x + 1e-5), `${name} real change`).not.toBe(expected)
