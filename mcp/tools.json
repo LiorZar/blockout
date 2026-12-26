@@ -199,7 +199,7 @@
   {
     "name": "add_actor_mark",
     "title": "Add an actor mark",
-    "description": "Drop a timeline mark for an actor entity: at time t (seconds) the actor is at x,z. Chain marks to choreograph a walk. gait sets the movement style between marks. handle and via curve the path into and through the mark. A person placed 1 cm or deeper into a set piece (in its rest pose, as check_motion judges it) also returns `warning`: \"<label> stands 2.4 cm into <piece>\"; nothing is moved.",
+    "description": "Drop a timeline mark for an actor entity at (x, y, z) and time t (seconds). Supports hybrid Mixamo clip + custom keyframe authoring via jointsDeg (degrees, handL/handR 0..1), joints (radians), arriveHeadingDeg, lockFacing, posedMove, clip, hold, easeIn, easeOut, handle and via. Returns { added: true, markId, warning? }.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -210,6 +210,10 @@
         "x": {
           "type": "number",
           "description": "X in meters (+X right)."
+        },
+        "y": {
+          "type": "number",
+          "description": "Height in meters (0 = floor; raise for airborne arcs or jumps)."
         },
         "z": {
           "type": "number",
@@ -222,12 +226,87 @@
         "gait": {
           "type": "string",
           "enum": [
+            "stand",
             "walk",
             "jog",
             "run",
-            "stand"
+            "sit",
+            "lie",
+            "crouch",
+            "gesture",
+            "fall"
           ],
           "description": "Movement style approaching this mark."
+        },
+        "hold": {
+          "type": "number",
+          "description": "Seconds to stay at the mark after arriving."
+        },
+        "easeIn": {
+          "type": "number",
+          "description": "Ease arriving at this mark, 0..1."
+        },
+        "easeOut": {
+          "type": "number",
+          "description": "Ease leaving this mark, 0..1."
+        },
+        "arriveHeadingDeg": {
+          "type": "number",
+          "description": "Yaw heading in degrees on arrival (0 faces -Z, 90 faces -X)."
+        },
+        "lockFacing": {
+          "type": "boolean",
+          "description": "Keep heading interpolated between marks and preserve mark gait instead of turning toward travel direction."
+        },
+        "posedMove": {
+          "type": "boolean",
+          "description": "Keep lowest body point on the floor line between consecutive posed marks; leave false for airborne arcs."
+        },
+        "jointsDeg": {
+          "type": "object",
+          "description": "Joint overrides in degrees (handL/handR in 0..1 fist curl). Overlays on top of clip when clip is also set. Mutually exclusive with joints.",
+          "additionalProperties": {
+            "type": "number"
+          }
+        },
+        "joints": {
+          "type": "object",
+          "description": "Joint overrides in radians (handL/handR in 0..1). Mutually exclusive with jointsDeg.",
+          "additionalProperties": {
+            "type": "number"
+          }
+        },
+        "clip": {
+          "type": "object",
+          "description": "Mixamo library clip reference for a mocap bot (call list_mocap_clips for ids).",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "at": {
+              "type": "number"
+            },
+            "mirror": {
+              "type": "boolean"
+            },
+            "live": {
+              "type": "boolean"
+            },
+            "seat": {
+              "type": "number"
+            },
+            "as": {
+              "type": "string"
+            },
+            "headWeight": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "id",
+            "at"
+          ],
+          "additionalProperties": false
         },
         "handle": {
           "anyOf": [
@@ -1769,6 +1848,92 @@
           ],
           "description": "Actor marks: movement style approaching this mark."
         },
+        "arriveHeadingDeg": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Actor marks: yaw heading in degrees on arrival (null clears)."
+        },
+        "lockFacing": {
+          "type": "boolean",
+          "description": "Actor marks: keep heading interpolated between marks and keep mark gait."
+        },
+        "posedMove": {
+          "type": "boolean",
+          "description": "Actor marks: keep lowest body point on floor line between consecutive posed marks."
+        },
+        "jointsDeg": {
+          "anyOf": [
+            {
+              "type": "object",
+              "additionalProperties": {
+                "type": "number"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Actor marks: joint overrides in degrees (handL/handR in 0..1); null or {} clears. Mutually exclusive with joints."
+        },
+        "joints": {
+          "anyOf": [
+            {
+              "type": "object",
+              "additionalProperties": {
+                "type": "number"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Actor marks: joint overrides in radians (handL/handR in 0..1); null or {} clears. Mutually exclusive with jointsDeg."
+        },
+        "clip": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "at": {
+                  "type": "number"
+                },
+                "mirror": {
+                  "type": "boolean"
+                },
+                "live": {
+                  "type": "boolean"
+                },
+                "seat": {
+                  "type": "number"
+                },
+                "as": {
+                  "type": "string"
+                },
+                "headWeight": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "id",
+                "at"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Actor marks: Mixamo library clip reference (null clears)."
+        },
         "hold": {
           "type": "number",
           "description": "Seconds to stay on the mark after arriving."
@@ -2250,6 +2415,84 @@
     },
     "annotations": {
       "readOnlyHint": true
+    }
+  },
+  {
+    "name": "list_mocap_clips",
+    "title": "List loaded Mixamo mocap clips",
+    "description": "List all loaded Mixamo library clips with id, duration (seconds), fps, loop, and inPlace flags, for authoring ActorMark.clip spans and MotionSketchV1 tracks.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true
+    }
+  },
+  {
+    "name": "get_motion_sketch",
+    "title": "Export cast tracks as a Motion Sketch",
+    "description": "Export a shot's cast tracks (positions, airborne height y, arriveHeadingDeg, lockFacing, posedMove, Mixamo clip spans, custom jointsDeg in degrees with handL/handR in 0..1, curve handles/via, and optional camera marks) as MotionSketchV1 JSON for agent authoring or an interactive Pose & Motion Editor.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "shotId": {
+          "type": "string",
+          "description": "Shot or draft id (defaults to active shot)."
+        },
+        "from": {
+          "type": "number",
+          "description": "Window start time in seconds (default 0)."
+        },
+        "to": {
+          "type": "number",
+          "description": "Window end time in seconds (default shot duration)."
+        },
+        "entityIds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Optional list of entity ids to export (defaults to cast & tracked entities)."
+        },
+        "includeCamera": {
+          "type": "boolean",
+          "description": "Include camera marks inside the window (default false)."
+        }
+      },
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true
+    }
+  },
+  {
+    "name": "apply_motion_sketch",
+    "title": "Apply a Motion Sketch to the shot",
+    "description": "Validate and merge a MotionSketchV1 JSON (object or string) into the active shot in one undo step. Only listed tracks are updated; when window { from, to } is provided, marks outside the window are preserved untouched. Preserves acting, holds, fights, dramas, unlisted tracks, and camera unless camera is provided. Returns { tracksUpdated, marksWritten, cameraUpdated, warnings }.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "sketch": {
+          "type": [
+            "object",
+            "string"
+          ],
+          "description": "MotionSketchV1 JSON object or string (version: 1)."
+        },
+        "shotId": {
+          "type": "string",
+          "description": "Shot or draft id (defaults to active shot)."
+        }
+      },
+      "required": [
+        "sketch"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "destructiveHint": true
     }
   },
   {

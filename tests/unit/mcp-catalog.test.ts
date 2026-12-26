@@ -65,6 +65,15 @@ describe('MCP tool catalog', () => {
     expect(byName.get('remove_sound')?.annotations?.destructiveHint).toBe(true)
   })
 
+  // Fork (hybrid motion sketch): mocap clip catalog and JSON v1 motion sketch round-trip.
+  it('has the hybrid motion sketch tools', () => {
+    const byName = new Map(tools.map((t) => [t.name, t]))
+    for (const name of ['list_mocap_clips', 'get_motion_sketch', 'apply_motion_sketch']) expect(byName.has(name), name).toBe(true)
+    expect(byName.get('list_mocap_clips')?.annotations?.readOnlyHint).toBe(true)
+    expect(byName.get('get_motion_sketch')?.annotations?.readOnlyHint).toBe(true)
+    expect(byName.get('apply_motion_sketch')?.annotations?.destructiveHint).toBe(true)
+  })
+
   it('catalog and renderer handler cover each other', () => {
     // top-level action cases only (4-space indent inside execute()); nested switches must not count
     const cases = [...handlerSrc.matchAll(/^ {4}case '([a-z_]+)'/gm)].map((m) => m[1])

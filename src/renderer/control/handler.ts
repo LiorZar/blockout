@@ -22,6 +22,9 @@ import {
   type ProjectCast
 } from '@engine/cast'
 import { isMocapAsset, waitForMocap } from '@engine/mocap/registry'
+import { mocapClip, mocapClipIds } from '@engine/mocap/clip'
+import { jointsToDeg, resolveJointsParam } from '@engine/joints'
+import { validateMarkClip } from '@engine/motion-sketch'
 import { allCastReady, assetListed, loadProjectCast, mocapStatus } from '../mocap/library'
 import { createActorMark, createCameraMark } from '@engine/schema'
 import { newId } from '@engine/ids'
@@ -61,6 +64,7 @@ import { checkMotionSteps, type MotionReport } from '@engine/drama/check'
 import { arrivalHeading, collisionSet, placementWarning } from '../collision-set'
 import { dramaMetricsAsync, dramaResult, type DramaStoreApi } from '../drama-store'
 import { applyFloorPlanIn, getFloorPlanIn } from '../floor-plan-store'
+import { applyMotionSketchIn, getMotionSketchIn } from '../motion-sketch-store'
 import { shotSounds } from '@engine/sound' // fork (sound)
 import { normalizeProjectRelativePath } from '../../shared/portable-paths'
 import { getSoundPlayer } from '../sound/player'
@@ -284,7 +288,17 @@ function markSummary(m: CameraMark | ActorMark): unknown {
       shot: m.shot
     }
   }
-  return { ...base, gait: m.gait, ...(m.clip ? { clip: m.clip } : {}) } // fork: a mocap bot's clip run
+  const jointsDeg = jointsToDeg(m.joints)
+  return {
+    ...base,
+    gait: m.gait,
+    ...(m.arriveHeading !== undefined ? { arriveHeadingDeg: Math.round(((m.arriveHeading * 180) / Math.PI) * 100) / 100 } : {}),
+    ...(m.lockFacing ? { lockFacing: true } : {}),
+    ...(m.posedMove ? { posedMove: true } : {}),
+    ...(m.joints && Object.keys(m.joints).length > 0 ? { joints: m.joints } : {}),
+    ...(jointsDeg ? { jointsDeg } : {}),
+    ...(m.clip ? { clip: m.clip } : {})
+  } // fork: hybrid Mixamo clip + custom pose marks
 }
 
 const SHOT_SIDES: ShotSide[] = ['front', 'frontLeft', 'left', 'backLeft', 'back', 'backRight', 'right', 'frontRight', 'line']
@@ -484,6 +498,7 @@ function shotSpecFromParams(params: Params, scene: Scene): ShotSpec {
 }
 
 const CAMERA_ONLY = ['panDeg', 'tiltDeg', 'rollDeg', 'focalLength', 'focusDistance']
+const ACTOR_ONLY = ['gait', 'arriveHeadingDeg', 'lockFacing', 'posedMove', 'joints', 'jointsDeg', 'clip']
 
 function exportProfileId(params: Params, tool: string): string {
   // Fork: default to the project's saved default profile, falling back to H3 Max.
@@ -865,9 +880,27 @@ async function execute(action: string, params: Params): Promise<unknown> {
       const z = flt(params, 'z') ?? 0
       const y = flt(params, 'y') ?? 0
       const gait = (str(params, 'gait') ?? 'walk') as GaitId
+      if (!(gait in GAITS)) {
+        throw new Error(`add_actor_mark: unknown gait "${gait}". Valid: ${Object.keys(GAITS).join(', ')}.`)
+      }
+      const hold = flt(params, 'hold')
+      const easeIn = flt(params, 'easeIn')
+      const easeOut = flt(params, 'easeOut')
+      const arriveHeadingDeg = flt(params, 'arriveHeadingDeg')
+      if (params.arriveHeadingDeg !== undefined && arriveHeadingDeg === undefined) {
+        throw new Error('add_actor_mark: arriveHeadingDeg must be a finite number.')
+      }
+      const lockFacing = bool(params, 'lockFacing')
+      const posedMove = bool(params, 'posedMove')
+      const joints = resolveJointsParam(params.joints, params.jointsDeg, 'add_actor_mark: joints')
+      let clip = undefined as ActorMark['clip']
+      if (params.clip !== undefined && params.clip !== null) {
+        await allCastReady()
+        clip = validateMarkClip(params.clip, new Set(mocapClipIds()), 'add_actor_mark: clip')
+      }
       const handle = handleParam(params)
       const via = viaParam(params, y)
-      let ok = false
+      let createdId: string | null = null
       s.mutate('agent: actor mark', (doc) => {
         const scene = doc.scenes.find((sc) => sc.id === useStore.getState().sceneId)
         const shot = shotIn(scene, useStore.getState().shotId)
@@ -879,18 +912,26 @@ async function execute(action: string, params: Params): Promise<unknown> {
           take.tracks.push(track)
         }
         const mark = createActorMark({ x, y, z }, time, gait)
+        if (hold !== undefined) mark.hold = Math.max(0, hold)
+        if (easeIn !== undefined) mark.easeIn = clamp(easeIn, 0, 1)
+        if (easeOut !== undefined) mark.easeOut = clamp(easeOut, 0, 1)
+        if (arriveHeadingDeg !== undefined) mark.arriveHeading = toRad(arriveHeadingDeg)
+        if (lockFacing === true) mark.lockFacing = true
+        if (posedMove === true) mark.posedMove = true
+        if (joints) mark.joints = joints
+        if (clip) mark.clip = clip
         applyCurve(mark, handle, via)
         track.marks.push(mark)
-        ok = true
+        createdId = mark.id
       })
-      if (!ok) throw new Error(`No entity "${entityId}" in the current scene — call get_state for ids.`)
+      if (!createdId) throw new Error(`No entity "${entityId}" in the current scene — call get_state for ids.`)
       const sc = useStore.getState().scene()
       const e = sc?.entities.find((en) => en.id === entityId)
       const take = sc?.blocking.find((b) => b.id === shotIn(sc, useStore.getState().shotId)?.blockingTakeId)
       const marks = [...(take?.tracks.find((t) => t.entityId === entityId)?.marks ?? [])].sort((a, b) => a.time - b.time)
-      const i = marks.findIndex((m) => m.time === time && m.position.x === x && m.position.z === z)
+      const i = marks.findIndex((m) => m.id === createdId)
       const warning = sc && e && i >= 0 ? placementWarning(sc, e, { position: marks[i]!.position, heading: arrivalHeading(marks, i, e.transform.rotationY), gait }) : undefined
-      return { added: true, ...(warning ? { warning } : {}) }
+      return { added: true, markId: createdId, ...(warning ? { warning } : {}) }
     }
 
     case 'add_camera_mark': {
@@ -1066,6 +1107,52 @@ async function execute(action: string, params: Params): Promise<unknown> {
     case 'get_floor_plan': {
       requireDoc()
       return getFloorPlanIn(floorPlanApi())
+    }
+
+    // Fork (hybrid motion sketch): list loaded Mixamo clips and round-trip cast tracks as JSON v1.
+    case 'list_mocap_clips': {
+      await allCastReady()
+      const clips = mocapClipIds()
+        .sort()
+        .map((id) => {
+          const c = mocapClip(id)!
+          return {
+            id: c.id,
+            duration: Math.round(c.duration * 1000) / 1000,
+            fps: c.fps,
+            loop: c.loop,
+            inPlace: c.inPlace
+          }
+        })
+      return { ready: mocapStatus().ready, clips }
+    }
+
+    case 'get_motion_sketch': {
+      requireDoc()
+      await allCastReady()
+      const shotId = str(params, 'shotId') ?? s.shotId
+      const from = flt(params, 'from')
+      const to = flt(params, 'to')
+      const entityIds = params.entityIds !== undefined ? strList(params, 'entityIds') : undefined
+      const includeCamera = bool(params, 'includeCamera') === true
+      return getMotionSketchIn(floorPlanApi(), shotId, {
+        ...(from !== undefined ? { from } : {}),
+        ...(to !== undefined ? { to } : {}),
+        ...(entityIds && entityIds.length > 0 ? { entityIds } : {}),
+        ...(includeCamera ? { includeCamera: true } : {})
+      })
+    }
+
+    case 'apply_motion_sketch': {
+      requireDoc()
+      requireIdle()
+      if (params.sketch === undefined) throw new Error('apply_motion_sketch: sketch is required.')
+      await allCastReady()
+      const shotId = str(params, 'shotId') ?? s.shotId
+      const applied = applyMotionSketchIn(floorPlanApi(), shotId, params.sketch)
+      const sel = useStore.getState().selection
+      if (sel?.kind === 'mark' || sel?.kind === 'marks') useStore.getState().setSelection(null)
+      return applied
     }
 
     case 'list_drama_verbs':
@@ -1766,10 +1853,40 @@ async function execute(action: string, params: Params): Promise<unknown> {
       if (!lane0.marks.some((x) => x.id === markId)) {
         throw new Error(`No mark "${markId}" on lane "${laneId}" — call list_marks for mark ids.`)
       }
-      if (lane0.kind === 'camera' && gait !== undefined) throw new Error('update_mark: gait only applies to actor lanes.')
+      if (lane0.kind === 'camera') {
+        const actorOnly = ACTOR_ONLY.find((k) => params[k] !== undefined)
+        if (actorOnly) throw new Error(`update_mark: ${actorOnly} only applies to actor lanes.`)
+      }
       const cameraOnly = CAMERA_ONLY.find((k) => params[k] !== undefined)
       if (lane0.kind === 'actor' && cameraOnly) {
         throw new Error(`update_mark: ${cameraOnly} only applies to the camera lane.`)
+      }
+      // Fork (hybrid motion): validate actor-only pose/facing/clip overrides upfront.
+      let arriveHeadingPatch: number | null | undefined = undefined
+      if (params.arriveHeadingDeg !== undefined) {
+        if (params.arriveHeadingDeg === null) arriveHeadingPatch = null
+        else {
+          const deg = flt(params, 'arriveHeadingDeg')
+          if (deg === undefined) throw new Error('update_mark: arriveHeadingDeg must be a finite number or null.')
+          arriveHeadingPatch = toRad(deg)
+        }
+      }
+      const lockFacing = bool(params, 'lockFacing')
+      if (params.lockFacing !== undefined && lockFacing === undefined) {
+        throw new Error('update_mark: lockFacing must be a boolean.')
+      }
+      const posedMove = bool(params, 'posedMove')
+      if (params.posedMove !== undefined && posedMove === undefined) {
+        throw new Error('update_mark: posedMove must be a boolean.')
+      }
+      const jointsPatch = resolveJointsParam(params.joints, params.jointsDeg, 'update_mark: joints')
+      let clipPatch: ActorMark['clip'] | null | undefined = undefined
+      if (params.clip !== undefined) {
+        if (params.clip === null) clipPatch = null
+        else {
+          await allCastReady()
+          clipPatch = validateMarkClip(params.clip, new Set(mocapClipIds()), 'update_mark: clip')
+        }
       }
       // Fork: a shot-words mark is re-solved every frame, so its pose only takes an edit after release: true.
       const release = bool(params, 'release') === true
@@ -1819,7 +1936,20 @@ async function execute(action: string, params: Params): Promise<unknown> {
         const easeOut = flt(params, 'easeOut')
         if (easeOut !== undefined) m.easeOut = clamp(easeOut, 0, 1)
         applyCurve(m, handle, via)
-        if (lane.kind === 'actor' && gait !== undefined) (m as ActorMark).gait = gait
+        if (lane.kind === 'actor') {
+          const am = m as ActorMark
+          if (gait !== undefined) am.gait = gait
+          if (arriveHeadingPatch === null) delete am.arriveHeading
+          else if (arriveHeadingPatch !== undefined) am.arriveHeading = arriveHeadingPatch
+          if (lockFacing === true) am.lockFacing = true
+          else if (lockFacing === false) delete am.lockFacing
+          if (posedMove === true) am.posedMove = true
+          else if (posedMove === false) delete am.posedMove
+          if (jointsPatch === null) delete am.joints
+          else if (jointsPatch !== undefined) am.joints = jointsPatch
+          if (clipPatch === null) delete am.clip
+          else if (clipPatch !== undefined) am.clip = clipPatch
+        }
         if (lane.kind === 'camera') {
           const cm = m as CameraMark
           const pan = flt(params, 'panDeg')

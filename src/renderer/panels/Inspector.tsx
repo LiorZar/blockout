@@ -41,7 +41,8 @@ import { allWeaponSpecs, canHoldWeapons, weaponSpec } from '@engine/weapons'
 import { allAssets, assetSpec } from '@engine/assets'
 import { assetListed, useMocapLoaded } from '../mocap/library'
 import { clipMotionPresets, motionClip, motionRun, playsClips, seatSpots } from '@engine/mocap/library-clips'
-import { mocapClip } from '@engine/mocap/clip'
+import { mocapClip, mocapClipIds } from '@engine/mocap/clip'
+import { isMocapAsset } from '@engine/mocap/registry'
 import { ShotLockNote, ShotPanel } from './ShotPanel'
 
 const clamp = (v: number, lo: number, hi: number): number => Math.min(Math.max(v, lo), hi)
@@ -1956,6 +1957,7 @@ function MarkInspector({
 
   const index = ordered.findIndex((m) => m.id === markId) + 1
   const actorMark = isCamera ? null : (mark as ActorMark)
+  const actorEntity = isCamera ? null : (scene.entities.find((e) => e.id === entityId) ?? null)
   const cameraMark = isCamera ? (mark as CameraMark) : null
   const duration = shot.duration
 
@@ -2054,20 +2056,95 @@ function MarkInspector({
             ))}
           </div>
           <div className="field" style={{ marginTop: 8 }}>
-            <label>Altitude (m) — 0 is the ground; raise it to fly</label>
+            <label>Altitude (m) — 0 is the ground; raise to fly, lower for pits</label>
             <input
               type="number"
-              min={0}
+              min={-20}
               max={200}
               step={0.1}
               value={actorMark.position.y}
               onChange={(e) => {
                 const v = num(e.target.value)
-                if (v !== null) editMark('mark altitude', (m) => (m.position.y = clamp(v, 0, 200)))
+                if (v !== null) editMark('mark altitude', (m) => (m.position.y = clamp(v, -20, 200)))
               }}
             />
           </div>
+          <div className="field" style={{ marginTop: 8 }}>
+            <label>
+              <input
+                type="checkbox"
+                checked={actorMark.arriveHeading !== undefined}
+                onChange={(e) => {
+                  const on = e.target.checked
+                  editMark('mark heading', (m) => {
+                    const am = m as ActorMark
+                    if (on) am.arriveHeading = actorEntity?.transform.rotationY ?? 0
+                    else delete am.arriveHeading
+                  })
+                }}
+                style={{ width: 'auto', marginRight: 6 }}
+              />
+              Override heading (°)
+            </label>
+            {actorMark.arriveHeading !== undefined && (
+              <input
+                type="number"
+                min={-360}
+                max={360}
+                step={5}
+                value={toDeg(actorMark.arriveHeading)}
+                onChange={(e) => {
+                  const v = num(e.target.value)
+                  if (v !== null) editMark('mark heading', (m) => ((m as ActorMark).arriveHeading = toRad(v)))
+                }}
+              />
+            )}
+          </div>
+          <div className="field-row" style={{ gap: 10, marginTop: 6 }}>
+            <label
+              style={{ fontSize: 11, display: 'flex', alignItems: 'center', gap: 5, cursor: 'pointer' }}
+              title="Interpolate heading between marks instead of turning toward travel direction, and preserve this mark's gait"
+            >
+              <input
+                type="checkbox"
+                checked={actorMark.lockFacing === true}
+                onChange={(e) => {
+                  const on = e.target.checked
+                  editMark('lock facing', (m) => {
+                    const am = m as ActorMark
+                    if (on) am.lockFacing = true
+                    else delete am.lockFacing
+                  })
+                }}
+                style={{ width: 'auto' }}
+              />
+              Lock facing
+            </label>
+            <label
+              style={{ fontSize: 11, display: 'flex', alignItems: 'center', gap: 5, cursor: 'pointer' }}
+              title="Keep lowest body point on the floor line between consecutive posed marks; turn off for airborne arcs"
+            >
+              <input
+                type="checkbox"
+                checked={actorMark.posedMove === true}
+                onChange={(e) => {
+                  const on = e.target.checked
+                  editMark('posed move', (m) => {
+                    const am = m as ActorMark
+                    if (on) am.posedMove = true
+                    else delete am.posedMove
+                  })
+                }}
+                style={{ width: 'auto' }}
+              />
+              Posed move
+            </label>
+          </div>
         </div>
+      )}
+
+      {actorMark && ((actorEntity ? isMocapAsset(actorEntity.assetId) : false) || Boolean(actorMark.clip)) && (
+        <MarkClipSection mark={actorMark} editMark={editMark} />
       )}
 
       {actorMark && (
@@ -2097,7 +2174,7 @@ function MarkInspector({
         </div>
       )}
 
-      {actorMark && <MarkPoseSection mark={actorMark} editMark={editMark} />}
+      {actorMark && <MarkPoseSection mark={actorMark} entity={actorEntity} editMark={editMark} />}
 
       {cameraMark && (
         <div className="panel-section">
@@ -2225,9 +2302,17 @@ const POSES: { id: GaitId; label: string }[] = [
 // Fork: labels say which way positive goes; `sign: -1` flips the slider for
 // channels where the motions.ts convention raises forward with a NEGATIVE
 // value, so dragging right always means forward / out / bend / right.
+const ROOT_JOINTS: { key: string; label: string; range: number; sign?: -1 }[] = [
+  { key: 'rootX', label: 'Body flip forward', range: 180 },
+  { key: 'rootY', label: 'Body spin left', range: 180 },
+  { key: 'rootZ', label: 'Body roll right', range: 180 }
+]
+
 const JOINTS: { key: string; label: string; range: number; sign?: -1 }[] = [
   { key: 'shoulderLX', label: 'L arm forward', range: 180, sign: -1 },
   { key: 'shoulderRX', label: 'R arm forward', range: 180, sign: -1 },
+  { key: 'shoulderLY', label: 'L arm twist', range: 120 },
+  { key: 'shoulderRY', label: 'R arm twist', range: 120 },
   { key: 'shoulderLZ', label: 'L arm out', range: 150 },
   { key: 'shoulderRZ', label: 'R arm out', range: 150 },
   { key: 'elbowL', label: 'L elbow bend', range: 150 },
@@ -2246,7 +2331,128 @@ const JOINTS: { key: string; label: string; range: number; sign?: -1 }[] = [
   { key: 'headZ', label: 'Head tilt right', range: 45 }
 ]
 
+const HAND_JOINTS: { key: 'handL' | 'handR'; label: string }[] = [
+  { key: 'handL', label: 'L hand fist' },
+  { key: 'handR', label: 'R hand fist' }
+]
+
 const DEG = 180 / Math.PI
+
+function MarkClipSection({
+  mark,
+  editMark
+}: {
+  mark: ActorMark
+  editMark: (label: string, fn: (m: CameraMark | ActorMark) => void) => void
+}): JSX.Element {
+  useMocapLoaded()
+  const clipIds = mocapClipIds().sort()
+  const currentId = mark.clip?.id ?? ''
+  const options = currentId && !clipIds.includes(currentId) ? [currentId, ...clipIds] : clipIds
+
+  return (
+    <div className="panel-section">
+      <div className="panel-title">Mixamo clip</div>
+      <div className="field">
+        <label>Clip (joint sliders below overlay on top)</label>
+        <select
+          value={currentId}
+          onChange={(e) => {
+            const id = e.target.value
+            editMark('mark clip', (m) => {
+              const am = m as ActorMark
+              if (!id) delete am.clip
+              else am.clip = { ...(am.clip ?? { at: 0 }), id }
+            })
+          }}
+        >
+          <option value="">— none (keyframe rig) —</option>
+          {options.map((id) => {
+            const c = mocapClip(id)
+            return (
+              <option key={id} value={id}>
+                {c ? `${id} (${c.duration.toFixed(2)}s)` : id}
+              </option>
+            )
+          })}
+        </select>
+      </div>
+      {mark.clip && (
+        <>
+          <div className="field" style={{ marginTop: 6 }}>
+            <label>Clip time (s)</label>
+            <input
+              type="number"
+              min={0}
+              step={0.05}
+              value={mark.clip.at}
+              onChange={(e) => {
+                const v = num(e.target.value)
+                if (v !== null) {
+                  editMark('clip time', (m) => {
+                    const am = m as ActorMark
+                    if (am.clip) am.clip = { ...am.clip, at: Math.max(0, v) }
+                  })
+                }
+              }}
+            />
+          </div>
+          <div className="field-row" style={{ gap: 10, marginTop: 6 }}>
+            <label style={{ fontSize: 11, display: 'flex', alignItems: 'center', gap: 5, cursor: 'pointer' }}>
+              <input
+                type="checkbox"
+                checked={mark.clip.mirror === true}
+                onChange={(e) => {
+                  const on = e.target.checked
+                  editMark('clip mirror', (m) => {
+                    const am = m as ActorMark
+                    if (!am.clip) return
+                    const next = { ...am.clip }
+                    if (on) next.mirror = true
+                    else delete next.mirror
+                    am.clip = next
+                  })
+                }}
+                style={{ width: 'auto' }}
+              />
+              Mirror L/R
+            </label>
+            <label style={{ fontSize: 11, display: 'flex', alignItems: 'center', gap: 5, cursor: 'pointer' }}>
+              <input
+                type="checkbox"
+                checked={mark.clip.live === true}
+                onChange={(e) => {
+                  const on = e.target.checked
+                  editMark('clip live', (m) => {
+                    const am = m as ActorMark
+                    if (!am.clip) return
+                    const next = { ...am.clip }
+                    if (on) next.live = true
+                    else delete next.live
+                    am.clip = next
+                  })
+                }}
+                style={{ width: 'auto' }}
+              />
+              Live clock
+            </label>
+          </div>
+          <button
+            className="btn small"
+            style={{ width: '100%', marginTop: 8 }}
+            onClick={() =>
+              editMark('clear clip', (m) => {
+                delete (m as ActorMark).clip
+              })
+            }
+          >
+            Clear clip
+          </button>
+        </>
+      )}
+    </div>
+  )
+}
 
 function PoseSection({
   entity,
@@ -2259,6 +2465,37 @@ function PoseSection({
   const hasOverrides = Object.keys(entity.params ?? {}).some(
     (k) => k.startsWith('joint_') && entity.params![k] !== 0
   )
+  const showHands =
+    isMocapAsset(entity.assetId) ||
+    typeof entity.params?.joint_handL === 'number' ||
+    typeof entity.params?.joint_handR === 'number'
+
+  const renderJointSlider = (j: { key: string; label: string; range: number; sign?: -1 }) => {
+    const raw = entity.params?.[`joint_${j.key}`]
+    const rad = typeof raw === 'number' ? raw : 0
+    const deg = Math.round(rad * DEG * (j.sign ?? 1))
+    return (
+      <div className="field" key={j.key} style={{ marginBottom: 6 }}>
+        <label>
+          {j.label} ({deg}°)
+        </label>
+        <input
+          type="range"
+          min={-j.range}
+          max={j.range}
+          step={1}
+          value={deg}
+          onChange={(e) => {
+            const v = Number(e.target.value)
+            if (Number.isNaN(v)) return
+            editEntity('pose joint', (en) => {
+              en.params = { ...en.params, [`joint_${j.key}`]: (v * (j.sign ?? 1)) / DEG }
+            })
+          }}
+        />
+      </div>
+    )
+  }
 
   return (
     <div className="panel-section">
@@ -2285,34 +2522,48 @@ function PoseSection({
         <summary
           style={{ cursor: 'pointer', fontSize: 11, fontWeight: 600, color: 'var(--text-dim)', marginBottom: 8 }}
         >
-          Pose limbs (fight / dance blocking)
+          Pose root &amp; limbs (fight / dance blocking)
         </summary>
-        {JOINTS.map((j) => {
-          const raw = entity.params?.[`joint_${j.key}`]
-          const rad = typeof raw === 'number' ? raw : 0
-          const deg = Math.round(rad * DEG * (j.sign ?? 1))
-          return (
-            <div className="field" key={j.key} style={{ marginBottom: 6 }}>
-              <label>
-                {j.label} ({deg}°)
-              </label>
-              <input
-                type="range"
-                min={-j.range}
-                max={j.range}
-                step={1}
-                value={deg}
-                onChange={(e) => {
-                  const v = Number(e.target.value)
-                  if (Number.isNaN(v)) return
-                  editEntity('pose joint', (en) => {
-                    en.params = { ...en.params, [`joint_${j.key}`]: (v * (j.sign ?? 1)) / DEG }
-                  })
-                }}
-              />
+        <div style={{ fontSize: 10, fontWeight: 600, color: 'var(--text-faint)', textTransform: 'uppercase', marginBottom: 4 }}>
+          Whole-body root
+        </div>
+        {ROOT_JOINTS.map(renderJointSlider)}
+        <div style={{ fontSize: 10, fontWeight: 600, color: 'var(--text-faint)', textTransform: 'uppercase', margin: '8px 0 4px' }}>
+          Limbs &amp; torso
+        </div>
+        {JOINTS.map(renderJointSlider)}
+        {showHands && (
+          <>
+            <div style={{ fontSize: 10, fontWeight: 600, color: 'var(--text-faint)', textTransform: 'uppercase', margin: '8px 0 4px' }}>
+              Hands (mocap bots)
             </div>
-          )
-        })}
+            {HAND_JOINTS.map((h) => {
+              const raw = entity.params?.[`joint_${h.key}`]
+              const pct = Math.round(clamp(typeof raw === 'number' ? raw : 0, 0, 1) * 100)
+              return (
+                <div className="field" key={h.key} style={{ marginBottom: 6 }}>
+                  <label>
+                    {h.label} ({pct}%)
+                  </label>
+                  <input
+                    type="range"
+                    min={0}
+                    max={100}
+                    step={5}
+                    value={pct}
+                    onChange={(e) => {
+                      const v = Number(e.target.value)
+                      if (Number.isNaN(v)) return
+                      editEntity('pose hand', (en) => {
+                        en.params = { ...en.params, [`joint_${h.key}`]: clamp(v / 100, 0, 1) }
+                      })
+                    }}
+                  />
+                </div>
+              )
+            })}
+          </>
+        )}
         <button
           className="btn small"
           style={{ width: '100%', marginTop: 4 }}
@@ -2334,24 +2585,57 @@ function PoseSection({
 
 /**
  * Pose at a mark: joint offsets held at this mark and interpolated between
- * marks by the evaluator — keyframed limb choreography (fights, dances).
- * Reuses the same JOINTS table as the entity-level PoseSection.
+ * marks by the evaluator — keyframed limb choreography (fights, dances, flips),
+ * or overlaid on top of `mark.clip` for hybrid Mixamo + custom authoring.
  */
 function MarkPoseSection({
   mark,
+  entity,
   editMark
 }: {
   mark: ActorMark
+  entity: Entity | null
   editMark: (label: string, fn: (m: CameraMark | ActorMark) => void) => void
 }): JSX.Element {
   const hasPose = Object.values(mark.joints ?? {}).some((v) => v !== 0)
+  const showHands =
+    (entity ? isMocapAsset(entity.assetId) : false) ||
+    mark.joints?.handL !== undefined ||
+    mark.joints?.handR !== undefined
+
+  const renderJointSlider = (j: { key: string; label: string; range: number; sign?: -1 }) => {
+    const rad = mark.joints?.[j.key] ?? 0
+    const deg = Math.round(rad * DEG * (j.sign ?? 1))
+    return (
+      <div className="field" key={j.key} style={{ marginBottom: 6 }}>
+        <label>
+          {j.label} ({deg}°)
+        </label>
+        <input
+          type="range"
+          min={-j.range}
+          max={j.range}
+          step={1}
+          value={deg}
+          onChange={(e) => {
+            const v = Number(e.target.value)
+            if (Number.isNaN(v)) return
+            editMark('mark pose', (m) => {
+              const am = m as ActorMark
+              am.joints = { ...am.joints, [j.key]: (v * (j.sign ?? 1)) / DEG }
+            })
+          }}
+        />
+      </div>
+    )
+  }
 
   return (
     <div className="panel-section">
       <div className="panel-title">Pose at this mark</div>
       <p style={{ color: 'var(--text-faint)', fontSize: 11, lineHeight: 1.4, marginBottom: 8 }}>
-        Limbs blend from the previous mark's pose to this one while travelling — set different
-        poses on successive marks to choreograph a move.
+        Limbs blend from the previous mark's pose to this one while travelling — or overlay on top
+        of the selected Mixamo clip.
       </p>
       <details open={hasPose}>
         <summary
@@ -2359,32 +2643,47 @@ function MarkPoseSection({
         >
           Joint keyframes
         </summary>
-        {JOINTS.map((j) => {
-          const rad = mark.joints?.[j.key] ?? 0
-          const deg = Math.round(rad * DEG * (j.sign ?? 1))
-          return (
-            <div className="field" key={j.key} style={{ marginBottom: 6 }}>
-              <label>
-                {j.label} ({deg}°)
-              </label>
-              <input
-                type="range"
-                min={-j.range}
-                max={j.range}
-                step={1}
-                value={deg}
-                onChange={(e) => {
-                  const v = Number(e.target.value)
-                  if (Number.isNaN(v)) return
-                  editMark('mark pose', (m) => {
-                    const am = m as ActorMark
-                    am.joints = { ...am.joints, [j.key]: (v * (j.sign ?? 1)) / DEG }
-                  })
-                }}
-              />
+        <div style={{ fontSize: 10, fontWeight: 600, color: 'var(--text-faint)', textTransform: 'uppercase', marginBottom: 4 }}>
+          Whole-body root (flip / spin / roll)
+        </div>
+        {ROOT_JOINTS.map(renderJointSlider)}
+        <div style={{ fontSize: 10, fontWeight: 600, color: 'var(--text-faint)', textTransform: 'uppercase', margin: '8px 0 4px' }}>
+          Limbs &amp; torso
+        </div>
+        {JOINTS.map(renderJointSlider)}
+        {showHands && (
+          <>
+            <div style={{ fontSize: 10, fontWeight: 600, color: 'var(--text-faint)', textTransform: 'uppercase', margin: '8px 0 4px' }}>
+              Hands (mocap bots)
             </div>
-          )
-        })}
+            {HAND_JOINTS.map((h) => {
+              const raw = mark.joints?.[h.key] ?? 0
+              const pct = Math.round(clamp(raw, 0, 1) * 100)
+              return (
+                <div className="field" key={h.key} style={{ marginBottom: 6 }}>
+                  <label>
+                    {h.label} ({pct}%)
+                  </label>
+                  <input
+                    type="range"
+                    min={0}
+                    max={100}
+                    step={5}
+                    value={pct}
+                    onChange={(e) => {
+                      const v = Number(e.target.value)
+                      if (Number.isNaN(v)) return
+                      editMark('mark hand', (m) => {
+                        const am = m as ActorMark
+                        am.joints = { ...am.joints, [h.key]: clamp(v / 100, 0, 1) }
+                      })
+                    }}
+                  />
+                </div>
+              )
+            })}
+          </>
+        )}
         <button
           className="btn small"
           style={{ width: '100%', marginTop: 4 }}
