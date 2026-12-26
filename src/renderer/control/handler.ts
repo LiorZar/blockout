@@ -11,21 +11,18 @@ import { useStore, fightNotice, lastRoutineReport, lastSequenceCamera, refightSh
 import { saveOpenProject } from '../save'
 import { offThread } from '../fight-offthread'
 import { allAssets, assetSpec } from '@engine/assets'
+import { missingCast, type CustomPropKind } from '@engine/cast'
 import {
-  castCharacterAssetId,
-  castPropAssetId,
-  missingCast,
-  referencedCastAssets,
-  type CastCharacterEntry,
-  type CastPropEntry,
-  type CustomPropKind,
-  type ProjectCast
-} from '@engine/cast'
+  CUSTOM_PROP_KINDS,
+  importCastCharacterInStore,
+  importCustomPropInStore,
+  packProjectCastInStore
+} from '../cast-actions'
 import { isMocapAsset, waitForMocap } from '@engine/mocap/registry'
 import { mocapClip, mocapClipIds } from '@engine/mocap/clip'
 import { jointsToDeg, resolveJointsParam } from '@engine/joints'
 import { validateMarkClip } from '@engine/motion-sketch'
-import { allCastReady, assetListed, loadProjectCast, mocapStatus } from '../mocap/library'
+import { allCastReady, assetListed, mocapStatus } from '../mocap/library'
 import { createActorMark, createCameraMark } from '@engine/schema'
 import { newId } from '@engine/ids'
 import { shotIn } from '@engine/shots' // fork: drafts too
@@ -2130,49 +2127,28 @@ async function execute(action: string, params: Params): Promise<unknown> {
     // Fork (project-cast): bundle custom characters & held props inside <Project>.blockout/cast/.
     case 'import_cast_character': {
       requireDoc()
-      const folder = useStore.getState().projectFolder
-      if (!folder) throw new Error('import_cast_character: save the project to a folder first.')
       const sourcePath = str(params, 'sourcePath') ?? ''
       const key = (str(params, 'key') ?? '').trim()
       const body = str(params, 'body')
       if (!sourcePath) throw new Error('import_cast_character: sourcePath is required.')
       if (!key) throw new Error('import_cast_character: key is required (e.g. "agatha").')
       if (body !== 'male' && body !== 'female') throw new Error('import_cast_character: body must be "male" or "female".')
-      const name = (str(params, 'name') ?? key).trim()
-      const height = flt(params, 'height')
-      const textured = bool(params, 'textured')
-      const copied = await window.blockout.importCastFile(folder, sourcePath)
-      const entry: CastCharacterEntry = {
+      return await importCastCharacterInStore({
+        sourcePath,
         key,
-        name,
+        name: str(params, 'name'),
         body,
-        file: copied.relativePath,
-        ...(height && height > 0 ? { height } : {}),
-        ...(textured !== undefined ? { textured } : {})
-      }
-      const assetId = castCharacterAssetId(entry)
-      s.mutate('agent: import cast character', (doc) => {
-        const cast: ProjectCast = {
-          characters: [...(doc.cast?.characters ?? [])],
-          ...(doc.cast?.props?.length ? { props: [...doc.cast.props] } : {})
-        }
-        const idx = cast.characters!.findIndex((c) => castCharacterAssetId(c) === assetId)
-        if (idx >= 0) cast.characters![idx] = entry
-        else cast.characters!.push(entry)
-        doc.cast = cast
+        height: flt(params, 'height'),
+        textured: bool(params, 'textured'),
+        undoLabel: 'agent: import cast character'
       })
-      await loadProjectCast(folder, useStore.getState().doc?.cast)
-      return { assetId, file: copied.relativePath, bytes: copied.bytes, entry }
     }
 
     case 'import_custom_prop': {
       requireDoc()
-      const folder = useStore.getState().projectFolder
-      if (!folder) throw new Error('import_custom_prop: save the project to a folder first.')
       const sourcePath = str(params, 'sourcePath') ?? ''
       const key = (str(params, 'key') ?? '').trim()
       const kind = str(params, 'kind') as CustomPropKind | undefined
-      const validKinds: CustomPropKind[] = ['sword', 'staff', 'club', 'knife', 'axe', 'shield', 'kiteShield', 'buckler']
       const vec3Param = (k: string): [number, number, number] | null => {
         const raw = params[k]
         return Array.isArray(raw) && raw.length === 3 && raw.every((n) => typeof n === 'number' && Number.isFinite(n))
@@ -2183,160 +2159,40 @@ async function execute(action: string, params: Params): Promise<unknown> {
       const tip = vec3Param('tip')
       if (!sourcePath) throw new Error('import_custom_prop: sourcePath is required.')
       if (!key) throw new Error('import_custom_prop: key is required (e.g. "wooden_sword").')
-      if (!kind || !validKinds.includes(kind)) throw new Error(`import_custom_prop: kind must be one of ${validKinds.join(', ')}.`)
+      if (!kind || !CUSTOM_PROP_KINDS.includes(kind)) {
+        throw new Error(`import_custom_prop: kind must be one of ${CUSTOM_PROP_KINDS.join(', ')}.`)
+      }
       if (!grip || !tip) throw new Error('import_custom_prop: grip and tip [x, y, z] arrays are required.')
       const support = vec3Param('support')
       const hand = str(params, 'hand')
-      if (hand !== undefined && hand !== 'L' && hand !== 'R') throw new Error('import_custom_prop: hand must be "L" or "R".')
-      const twoHanded = bool(params, 'twoHanded')
-      const height = flt(params, 'height')
-      const mass = flt(params, 'mass')
-      const radius = flt(params, 'radius')
-      const name = (str(params, 'name') ?? key).trim()
-      const copied = await window.blockout.importCastFile(folder, sourcePath)
-      const entry: CastPropEntry = {
+      if (hand !== undefined && hand !== 'L' && hand !== 'R') {
+        throw new Error('import_custom_prop: hand must be "L" or "R".')
+      }
+      return await importCustomPropInStore({
+        sourcePath,
         key,
-        name,
-        file: copied.relativePath,
+        name: str(params, 'name'),
         kind,
-        ...(hand ? { hand } : {}),
-        ...(twoHanded !== undefined ? { twoHanded } : {}),
+        hand,
+        twoHanded: bool(params, 'twoHanded'),
         grip,
         tip,
-        ...(support ? { support } : {}),
-        ...(height && height > 0 ? { height } : {}),
-        ...(mass && mass > 0 ? { mass } : {}),
-        ...(radius && radius > 0 ? { radius } : {})
-      }
-      const assetId = castPropAssetId(entry)
-      s.mutate('agent: import custom prop', (doc) => {
-        const cast: ProjectCast = {
-          ...(doc.cast?.characters?.length ? { characters: [...doc.cast.characters] } : {}),
-          props: [...(doc.cast?.props ?? [])]
-        }
-        const idx = cast.props!.findIndex((p) => castPropAssetId(p) === assetId)
-        if (idx >= 0) cast.props![idx] = entry
-        else cast.props!.push(entry)
-        doc.cast = cast
+        support: support ?? undefined,
+        height: flt(params, 'height'),
+        mass: flt(params, 'mass'),
+        radius: flt(params, 'radius'),
+        undoLabel: 'agent: import custom prop'
       })
-      await loadProjectCast(folder, useStore.getState().doc?.cast)
-      return { assetId, file: copied.relativePath, bytes: copied.bytes, entry }
     }
 
     case 'pack_project_cast': {
       requireDoc()
-      const folder = useStore.getState().projectFolder
-      if (!folder) throw new Error('pack_project_cast: save the project to a folder first.')
-      const doc = useStore.getState().doc!
-      const refs = referencedCastAssets(doc)
-      const sourceDir = str(params, 'sourceDir')?.replace(/[\\/]+$/, '')
-      const manifestPath = str(params, 'manifestPath')
-      const save = bool(params, 'save') ?? true
-
-      const externalManifest = manifestPath ? await window.blockout.readCastManifest(manifestPath) : null
-      const globalManifest = await window.blockout.mocapList().catch(() => null)
-      const extBase = sourceDir ?? (manifestPath ? manifestPath.replace(/[\\/][^\\/]+$/, '') : undefined)
-      const joinExt = (base: string, rel: string): string => `${base}/${rel.replace(/^[\\/]+/, '')}`
-
-      const extChars = new Map<string, CastCharacterEntry>()
-      const extProps = new Map<string, CastPropEntry>()
-      for (const c of externalManifest?.characters ?? []) extChars.set(castCharacterAssetId(c), c)
-      for (const p of externalManifest?.props ?? []) extProps.set(castPropAssetId(p), p)
-
-      const globalChars = new Map<string, CastCharacterEntry>()
-      const globalProps = new Map<string, CastPropEntry>()
-      for (const c of globalManifest?.characters ?? []) globalChars.set(castCharacterAssetId(c), c)
-      for (const p of globalManifest?.props ?? []) globalProps.set(castPropAssetId(p), p)
-
-      const existingChars = new Map<string, CastCharacterEntry>()
-      const existingProps = new Map<string, CastPropEntry>()
-      for (const c of doc.cast?.characters ?? []) existingChars.set(castCharacterAssetId(c), c)
-      for (const p of doc.cast?.props ?? []) existingProps.set(castPropAssetId(p), p)
-
-      const packedCharacters: { assetId: string; file: string; bytes: number }[] = []
-      const packedProps: { assetId: string; file: string; bytes: number }[] = []
-      const unresolved: string[] = []
-      const nextChars = new Map<string, CastCharacterEntry>(existingChars)
-      const nextProps = new Map<string, CastPropEntry>(existingProps)
-
-      for (const assetId of refs.characters) {
-        const ext = extChars.get(assetId)
-        const glob = globalChars.get(assetId)
-        const cur = existingChars.get(assetId)
-        let entry: CastCharacterEntry | null = null
-        let copied: { relativePath: string; bytes: number } | null = null
-        if (ext && extBase) {
-          copied = await window.blockout.importCastFile(folder, joinExt(extBase, ext.file))
-          entry = { ...ext, file: copied.relativePath }
-        } else if (glob) {
-          copied = await window.blockout.importCastFile(folder, glob.file, { fromMocap: true })
-          entry = { ...glob, file: copied.relativePath }
-        } else if (cur) {
-          try {
-            const buf = await window.blockout.readProjectFile(folder, cur.file)
-            copied = { relativePath: cur.file, bytes: buf.byteLength }
-            entry = cur
-          } catch {
-            entry = null
-          }
-        }
-        if (entry && copied) {
-          nextChars.set(assetId, entry)
-          packedCharacters.push({ assetId, file: copied.relativePath, bytes: copied.bytes })
-        } else {
-          unresolved.push(assetId)
-        }
-      }
-
-      for (const assetId of refs.props) {
-        const ext = extProps.get(assetId)
-        const glob = globalProps.get(assetId)
-        const cur = existingProps.get(assetId)
-        let entry: CastPropEntry | null = null
-        let copied: { relativePath: string; bytes: number } | null = null
-        if (ext && extBase) {
-          copied = await window.blockout.importCastFile(folder, joinExt(extBase, ext.file))
-          entry = { ...ext, file: copied.relativePath }
-        } else if (glob) {
-          copied = await window.blockout.importCastFile(folder, glob.file, { fromMocap: true })
-          entry = { ...glob, file: copied.relativePath }
-        } else if (cur) {
-          try {
-            const buf = await window.blockout.readProjectFile(folder, cur.file)
-            copied = { relativePath: cur.file, bytes: buf.byteLength }
-            entry = cur
-          } catch {
-            entry = null
-          }
-        }
-        if (entry && copied) {
-          nextProps.set(assetId, entry)
-          packedProps.push({ assetId, file: copied.relativePath, bytes: copied.bytes })
-        } else {
-          unresolved.push(assetId)
-        }
-      }
-
-      const charsArr = [...nextChars.values()]
-      const propsArr = [...nextProps.values()]
-      s.mutate('agent: pack project cast', (d) => {
-        if (charsArr.length > 0 || propsArr.length > 0) {
-          d.cast = {
-            ...(charsArr.length > 0 ? { characters: charsArr } : {}),
-            ...(propsArr.length > 0 ? { props: propsArr } : {})
-          }
-        } else {
-          delete d.cast
-        }
+      return await packProjectCastInStore({
+        sourceDir: str(params, 'sourceDir'),
+        manifestPath: str(params, 'manifestPath'),
+        save: bool(params, 'save') ?? true,
+        undoLabel: 'agent: pack project cast'
       })
-      await loadProjectCast(folder, useStore.getState().doc?.cast)
-      let saved = false
-      if (save) {
-        const res = await saveOpenProject()
-        if (!res.ok) throw new Error(`pack_project_cast: cast bundled, but save failed: ${res.error}`)
-        saved = true
-      }
-      return { packedCharacters, packedProps, unresolved, saved }
     }
 
     case 'list_presets':

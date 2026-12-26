@@ -13,6 +13,7 @@ import { registerSceneManager, getSceneManager as getSceneManagerSafe } from '..
 import { ReferenceUnderlay, ReferenceControls } from './ReferenceUnderlay'
 import { LENS_SET, SHOT_SIZES } from '@engine/camera'
 import { missingCast } from '@engine/cast'
+import { packProjectCastInStore } from '../cast-actions'
 import { shotIn } from '@engine/shots' // fork: drafts too
 import type { AspectId, ShotSizeId } from '@engine/types'
 import { useMocapLoaded } from '../mocap/library'
@@ -21,13 +22,38 @@ const ASPECT_ORDER: AspectId[] = ['16:9', '9:16', '2.39:1', '4:3', '1:1']
 
 function MissingCastBanner(): JSX.Element | null {
   useMocapLoaded()
+  const [packing, setPacking] = useState(false)
   const doc = useStore((s) => s.doc)
   const sceneId = useStore((s) => s.sceneId)
+  const projectFolder = useStore((s) => s.projectFolder)
+  const toast = useStore((s) => s.toast)
   const scene = doc?.scenes.find((s) => s.id === sceneId)
   if (!scene) return null
   const missing = missingCast(scene, doc ?? undefined)
   if (missing.length === 0) return null
   const names = missing.map((m) => m.assetId).join(', ')
+
+  const onPack = async (): Promise<void> => {
+    if (packing) return
+    setPacking(true)
+    try {
+      const res = await packProjectCastInStore({ save: true, undoLabel: 'pack project cast' })
+      const count = res.packedCharacters.length + res.packedProps.length
+      if (res.unresolved.length > 0) {
+        toast(
+          `Packed ${count} model${count === 1 ? '' : 's'}; still missing: ${res.unresolved.join(', ')}`,
+          'error'
+        )
+      } else {
+        toast(`Bundled ${count} cast model${count === 1 ? '' : 's'} into cast/ and saved.`, 'success')
+      }
+    } catch (e) {
+      toast(`Pack Cast failed: ${(e as Error).message}`, 'error')
+    } finally {
+      setPacking(false)
+    }
+  }
+
   return (
     <div
       style={{
@@ -36,18 +62,33 @@ function MissingCastBanner(): JSX.Element | null {
         left: '50%',
         transform: 'translateX(-50%)',
         zIndex: 12,
-        background: 'rgba(120, 42, 18, 0.92)',
+        background: 'rgba(120, 42, 18, 0.94)',
         color: '#fde6c4',
         border: '1px solid #d97706',
         borderRadius: 6,
         padding: '6px 12px',
         fontSize: 12,
-        maxWidth: '80%',
-        pointerEvents: 'none',
+        maxWidth: '82%',
+        pointerEvents: 'auto',
+        display: 'flex',
+        alignItems: 'center',
+        gap: 10,
         boxShadow: '0 4px 14px rgba(0,0,0,0.45)'
       }}
     >
-      Missing cast models: <strong>{names}</strong> — bundle under <code>cast/</code> (<code>pack_project_cast</code>) before exporting.
+      <span>
+        Missing cast models: <strong>{names}</strong> — bundle under <code>cast/</code> before exporting.
+      </span>
+      {projectFolder && (
+        <button
+          className="btn small primary"
+          disabled={packing}
+          onClick={() => void onPack()}
+          style={{ whiteSpace: 'nowrap' }}
+        >
+          {packing ? 'Packing…' : 'Pack Cast Now'}
+        </button>
+      )}
     </div>
   )
 }

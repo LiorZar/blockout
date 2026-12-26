@@ -7,7 +7,16 @@
 
 import { useEffect, useMemo, useState } from 'react'
 import { allAssets, type AssetSpec } from '@engine/assets'
+import { castCharacterAssetId, castPropAssetId, type CustomPropKind } from '@engine/cast'
 import type { EntityCategory } from '@engine/types'
+import {
+  CUSTOM_PROP_KINDS,
+  defaultPropGeometry,
+  importCastCharacterInStore,
+  importCustomPropInStore,
+  packProjectCastInStore,
+  slugifyCastKey
+} from '../cast-actions'
 import { sequenceStyles, type SequenceType } from '@engine/sequences'
 import {
   choreoStyles,
@@ -944,6 +953,7 @@ export function Library(): JSX.Element {
         >
           ✨ Populate from reference…
         </button>
+        <ProjectCastControls />
         <button className="btn" style={{ width: '100%', marginBottom: 8 }} onClick={() => void onImport()}>
           Import 3D Model…
         </button>
@@ -960,5 +970,334 @@ export function Library(): JSX.Element {
         </p>
       </div>
     </>
+  )
+}
+
+/**
+ * Fork (project-cast): in-app UI for bundling custom Mixamo characters and
+ * custom held props directly inside `<Project>.blockout/cast/` and packing
+ * existing scene references so the project never falls back to grey figures.
+ */
+function ProjectCastControls(): JSX.Element {
+  const doc = useStore((s) => s.doc)
+  const projectFolder = useStore((s) => s.projectFolder)
+  const placingAssetId = useStore((s) => s.placingAssetId)
+  const setPlacingAsset = useStore((s) => s.setPlacingAsset)
+  const toast = useStore((s) => s.toast)
+
+  const [mode, setMode] = useState<'none' | 'char' | 'prop'>('none')
+  const [busy, setBusy] = useState(false)
+  const [sourcePath, setSourcePath] = useState('')
+  const [name, setName] = useState('')
+  const [key, setKey] = useState('')
+  const [body, setBody] = useState<'male' | 'female'>('female')
+  const [height, setHeight] = useState('1.75')
+  const [textured, setTextured] = useState(true)
+  const [propKind, setPropKind] = useState<CustomPropKind>('sword')
+  const [propHand, setPropHand] = useState<'L' | 'R'>('R')
+  const [propHeight, setPropHeight] = useState('1.0')
+
+  const chars = doc?.cast?.characters ?? []
+  const props = doc?.cast?.props ?? []
+
+  const resetForm = (): void => {
+    setMode('none')
+    setSourcePath('')
+    setName('')
+    setKey('')
+  }
+
+  const startCharImport = async (): Promise<void> => {
+    if (!projectFolder) {
+      toast('Save the project to a folder before importing cast models.', 'error')
+      return
+    }
+    const picked = await window.blockout.pickFile([
+      { name: 'Mixamo Rigged Characters', extensions: ['glb', 'gltf', 'fbx'] }
+    ])
+    if (!picked) return
+    const slug = slugifyCastKey(picked)
+    const nice = slug
+      .split('_')
+      .map((w) => (w ? w[0]!.toUpperCase() + w.slice(1) : ''))
+      .join(' ')
+    setSourcePath(picked)
+    setKey(slug)
+    setName(nice)
+    setBody('female')
+    setHeight('1.75')
+    setTextured(true)
+    setMode('char')
+  }
+
+  const startPropImport = async (): Promise<void> => {
+    if (!projectFolder) {
+      toast('Save the project to a folder before importing held props.', 'error')
+      return
+    }
+    const picked = await window.blockout.pickFile([
+      { name: 'Custom Held Prop (GLB)', extensions: ['glb', 'gltf'] }
+    ])
+    if (!picked) return
+    const slug = slugifyCastKey(picked)
+    const nice = slug
+      .split('_')
+      .map((w) => (w ? w[0]!.toUpperCase() + w.slice(1) : ''))
+      .join(' ')
+    setSourcePath(picked)
+    setKey(slug)
+    setName(nice)
+    setPropKind('sword')
+    setPropHand('R')
+    setPropHeight('1.0')
+    setMode('prop')
+  }
+
+  const submitChar = async (): Promise<void> => {
+    if (busy || !sourcePath || !key.trim()) return
+    setBusy(true)
+    try {
+      const h = Number(height)
+      const res = await importCastCharacterInStore({
+        sourcePath,
+        key: key.trim(),
+        name: name.trim() || key.trim(),
+        body,
+        height: Number.isFinite(h) && h > 0.3 ? h : 1.75,
+        textured
+      })
+      setPlacingAsset(res.assetId)
+      toast(`Bundled cast character "${res.entry.name}" (${res.file}) — click floor to place.`, 'success')
+      resetForm()
+    } catch (e) {
+      toast(`Import cast failed: ${(e as Error).message}`, 'error')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const submitProp = async (): Promise<void> => {
+    if (busy || !sourcePath || !key.trim()) return
+    setBusy(true)
+    try {
+      const h = Number(propHeight)
+      const safeH = Number.isFinite(h) && h > 0.05 ? h : 1.0
+      const geom = defaultPropGeometry(propKind, safeH)
+      const res = await importCustomPropInStore({
+        sourcePath,
+        key: key.trim(),
+        name: name.trim() || key.trim(),
+        kind: propKind,
+        hand: propHand,
+        grip: geom.grip,
+        tip: geom.tip,
+        height: safeH,
+        radius: geom.radius,
+        mass: geom.mass
+      })
+      setPlacingAsset(res.assetId)
+      toast(`Bundled held prop "${res.entry.name}" (${res.file}).`, 'success')
+      resetForm()
+    } catch (e) {
+      toast(`Import prop failed: ${(e as Error).message}`, 'error')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const onPack = async (): Promise<void> => {
+    if (busy) return
+    if (!projectFolder) {
+      toast('Save the project to a folder before packing cast.', 'error')
+      return
+    }
+    setBusy(true)
+    try {
+      const res = await packProjectCastInStore({ save: true })
+      const cCount = res.packedCharacters.length
+      const pCount = res.packedProps.length
+      if (cCount + pCount === 0 && res.unresolved.length === 0) {
+        toast('No custom cast characters or props in this project to pack.', 'info')
+      } else if (res.unresolved.length > 0) {
+        toast(
+          `Packed ${cCount} chars, ${pCount} props; unresolved: ${res.unresolved.join(', ')}`,
+          'error'
+        )
+      } else {
+        toast(`Packed ${cCount} char${cCount === 1 ? '' : 's'}, ${pCount} prop${pCount === 1 ? '' : 's'} into cast/ and saved.`, 'success')
+      }
+    } catch (e) {
+      toast(`Pack Cast failed: ${(e as Error).message}`, 'error')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div
+      style={{
+        border: '1px solid var(--border, #2a3140)',
+        borderRadius: 6,
+        padding: 8,
+        marginBottom: 8
+      }}
+    >
+      <div className="panel-title" style={{ marginBottom: 6 }}>
+        Project Cast ({chars.length} chars · {props.length} props)
+      </div>
+      {(chars.length > 0 || props.length > 0) && (
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginBottom: 6 }}>
+          {chars.map((c) => {
+            const id = castCharacterAssetId(c)
+            return (
+              <button
+                key={id}
+                className={`btn small${placingAssetId === id ? ' active' : ''}`}
+                onClick={() => setPlacingAsset(placingAssetId === id ? null : id)}
+                title={`Bundled ${c.file} (${c.body}, ${c.height ?? 1.75}m) — click to place`}
+              >
+                🧑 {c.name}
+              </button>
+            )
+          })}
+          {props.map((p) => {
+            const id = castPropAssetId(p)
+            return (
+              <button
+                key={id}
+                className={`btn small${placingAssetId === id ? ' active' : ''}`}
+                onClick={() => setPlacingAsset(placingAssetId === id ? null : id)}
+                title={`Bundled ${p.file} (${p.kind}) — click to place or attach via Held Weapon`}
+              >
+                🗡 {p.name}
+              </button>
+            )
+          })}
+        </div>
+      )}
+
+      {mode === 'char' && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginBottom: 6 }}>
+          <div className="field">
+            <label>Display name</label>
+            <input type="text" value={name} onChange={(e) => setName(e.target.value)} />
+          </div>
+          <div className="field-row">
+            <div className="field" style={{ flex: 1 }}>
+              <label>Key</label>
+              <input type="text" value={key} onChange={(e) => setKey(e.target.value)} />
+            </div>
+            <div className="field" style={{ flex: 1 }}>
+              <label>Body</label>
+              <select value={body} onChange={(e) => setBody(e.target.value as 'male' | 'female')}>
+                <option value="female">Female</option>
+                <option value="male">Male</option>
+              </select>
+            </div>
+          </div>
+          <div className="field-row" style={{ alignItems: 'center' }}>
+            <div className="field" style={{ flex: 1 }}>
+              <label>Height (m)</label>
+              <input type="number" step={0.01} min={0.5} max={3} value={height} onChange={(e) => setHeight(e.target.value)} />
+            </div>
+            <label style={{ fontSize: 11, display: 'flex', alignItems: 'center', gap: 4, cursor: 'pointer', marginTop: 14 }}>
+              <input type="checkbox" checked={textured} onChange={(e) => setTextured(e.target.checked)} style={{ width: 'auto' }} />
+              Keep colors
+            </label>
+          </div>
+          <div className="field-row">
+            <button className="btn small primary" style={{ flex: 1 }} disabled={busy} onClick={() => void submitChar()}>
+              {busy ? 'Importing…' : 'Bundle & Place'}
+            </button>
+            <button className="btn small" disabled={busy} onClick={resetForm}>
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
+
+      {mode === 'prop' && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginBottom: 6 }}>
+          <div className="field">
+            <label>Prop name</label>
+            <input type="text" value={name} onChange={(e) => setName(e.target.value)} />
+          </div>
+          <div className="field-row">
+            <div className="field" style={{ flex: 1 }}>
+              <label>Key</label>
+              <input type="text" value={key} onChange={(e) => setKey(e.target.value)} />
+            </div>
+            <div className="field" style={{ flex: 1 }}>
+              <label>Kind</label>
+              <select
+                value={propKind}
+                onChange={(e) => {
+                  const k = e.target.value as CustomPropKind
+                  setPropKind(k)
+                  setPropHand(defaultPropGeometry(k, Number(propHeight) || 1).hand)
+                }}
+              >
+                {CUSTOM_PROP_KINDS.map((k) => (
+                  <option key={k} value={k}>
+                    {k}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+          <div className="field-row">
+            <div className="field" style={{ flex: 1 }}>
+              <label>Hand</label>
+              <select value={propHand} onChange={(e) => setPropHand(e.target.value as 'L' | 'R')}>
+                <option value="R">Right</option>
+                <option value="L">Left</option>
+              </select>
+            </div>
+            <div className="field" style={{ flex: 1 }}>
+              <label>Height (m)</label>
+              <input type="number" step={0.05} min={0.1} max={3} value={propHeight} onChange={(e) => setPropHeight(e.target.value)} />
+            </div>
+          </div>
+          <div className="field-row">
+            <button className="btn small primary" style={{ flex: 1 }} disabled={busy} onClick={() => void submitProp()}>
+              {busy ? 'Importing…' : 'Bundle Prop'}
+            </button>
+            <button className="btn small" disabled={busy} onClick={resetForm}>
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
+
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+        <button
+          className="btn small"
+          style={{ width: '100%' }}
+          disabled={busy}
+          onClick={() => void startCharImport()}
+          title="Import a Mixamo-rigged character (.glb/.fbx) into this project's cast/ folder"
+        >
+          ＋ Import Cast Character…
+        </button>
+        <button
+          className="btn small"
+          style={{ width: '100%' }}
+          disabled={busy}
+          onClick={() => void startPropImport()}
+          title="Import a standalone held weapon or shield (.glb) into this project's cast/ folder"
+        >
+          ＋ Import Held Prop…
+        </button>
+        <button
+          className="btn small"
+          style={{ width: '100%' }}
+          disabled={busy}
+          onClick={() => void onPack()}
+          title="Bundle all referenced custom characters and held props from the local library into cast/ and save"
+        >
+          📦 Pack Cast into Project
+        </button>
+      </div>
+    </div>
   )
 }
