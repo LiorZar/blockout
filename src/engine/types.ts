@@ -13,7 +13,7 @@
 
 import type { ProjectCast } from './cast'
 import type { ShotSpec } from './shot'
-export type { CastCharacterEntry, CastPropEntry, CustomPropKind, ProjectCast } from './cast'
+export type { CastCharacterEntry, CastClipEntry, CastPropEntry, CustomPropKind, ProjectCast } from './cast'
 
 export interface V3 {
   x: number

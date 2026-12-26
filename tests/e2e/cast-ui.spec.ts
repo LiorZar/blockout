@@ -47,9 +47,10 @@ test.afterAll(async () => {
 })
 
 test('Library shows Project Cast controls and MissingCastBanner exposes Pack Cast Now', async () => {
-  await expect(page.getByText(/Project Cast \(0 chars · 0 props\)/)).toBeVisible()
+  await expect(page.getByText(/Project Cast \(0 chars · 0 props · 0 clips\)/)).toBeVisible()
   await expect(page.getByRole('button', { name: /Import Cast Character/ })).toBeVisible()
   await expect(page.getByRole('button', { name: /Import Held Prop/ })).toBeVisible()
+  await expect(page.getByRole('button', { name: /Import Animation Clip/ })).toBeVisible()
   await expect(page.getByRole('button', { name: /Pack Cast into Project/ })).toBeVisible()
 
   // Inject an unresolved custom cast entity into the open scene and verify the banner + action button appear.

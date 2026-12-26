@@ -28,7 +28,7 @@ import type { CustomWeaponMeta, WeaponSpec } from '@engine/weapons'
 /** A bot, clip, custom held prop, or project-cast reset the engine registered, for the worker to mirror. */
 export type MocapRegistration =
   | { kind: 'body'; assetId: string; src: MocapSource; meta?: MocapBodyMeta; scope?: 'global' | 'project' }
-  | { kind: 'clip'; id: string; src: MocapClipSource }
+  | { kind: 'clip'; id: string; src: MocapClipSource; scope?: 'global' | 'project' }
   | { kind: 'weapon'; spec: WeaponSpec; meta: CustomWeaponMeta; scope?: 'global' | 'project' }
   | { kind: 'clearProject' }
 export type FightWorkerRequest = MocapRegistration | { kind: 'solve'; id: number; args: FightSolveArgs } | { kind: 'cover'; id: number; args: CoverageArgs }

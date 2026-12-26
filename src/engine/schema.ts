@@ -145,7 +145,7 @@ export function validateProject(doc: unknown): ValidationIssue[] {
       err('cast', 'cast must be an object')
     } else {
       const castObj = p.cast as Record<string, unknown>
-      for (const listKey of ['characters', 'props'] as const) {
+      for (const listKey of ['characters', 'props', 'clips'] as const) {
         const list = castObj[listKey]
         if (!Array.isArray(list)) continue
         list.forEach((entry: unknown, idx: number) => {
@@ -231,6 +231,9 @@ function normalizeProjectPaths(doc: ProjectDoc): ProjectDoc {
     }
     for (const [i, p] of (doc.cast.props ?? []).entries()) {
       p.file = requirePortableProjectPath(p.file, `cast.props[${i}].file`)
+    }
+    for (const [i, cl] of (doc.cast.clips ?? []).entries()) {
+      cl.file = requirePortableProjectPath(cl.file, `cast.clips[${i}].file`)
     }
   }
   for (const [sceneIndex, scene] of doc.scenes.entries()) {

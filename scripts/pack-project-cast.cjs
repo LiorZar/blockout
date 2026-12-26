@@ -98,11 +98,24 @@ function main() {
 
   const refChars = new Set()
   const refProps = new Set()
+  const refClips = new Set()
   for (const scene of doc.scenes || []) {
+    const mocapEnts = new Set()
     for (const e of scene.entities || []) {
       if (typeof e.assetId !== 'string') continue
       if (e.assetId.startsWith('person.mocap.')) refChars.add(e.assetId)
       else if (e.assetId.startsWith('prop.custom.')) refProps.add(e.assetId)
+      if (e.assetId === 'person.mocapMale' || e.assetId === 'person.mocapFemale' || e.assetId.startsWith('person.mocap.')) {
+        mocapEnts.add(e.id)
+      }
+    }
+    for (const take of scene.blocking || []) {
+      for (const track of take.tracks || []) {
+        if (!mocapEnts.has(track.entityId)) continue
+        for (const m of track.marks || []) {
+          if (m.clip && typeof m.clip.id === 'string' && m.clip.id.trim()) refClips.add(m.clip.id.trim())
+        }
+      }
     }
   }
 
@@ -116,10 +129,15 @@ function main() {
     const assetId = p.assetId && p.assetId.startsWith('prop.custom.') ? p.assetId : `prop.custom.${p.key}`
     propSpecByAsset.set(assetId, p)
   }
+  const clipSpecByKey = new Map()
+  for (const cl of spec.clips || []) {
+    if (cl && typeof cl.key === 'string' && cl.key.trim()) clipSpecByKey.set(cl.key.trim(), cl)
+  }
 
   const castOutDir = path.join(projectDir, 'cast')
   const packedChars = []
   const packedProps = []
+  const packedClips = []
   const unresolved = []
 
   for (const assetId of [...refChars].sort()) {
@@ -164,14 +182,34 @@ function main() {
     packedProps.push({ ...p, file: rel })
   }
 
+  // Pack any referenced clips listed in the manifest (never touches stock Mixamo library clips).
+  for (const clipKey of [...refClips].sort()) {
+    const cl = clipSpecByKey.get(clipKey)
+    if (!cl) continue
+    const src = resolveSourceFile(castDir, cl.file, fileIndex)
+    if (!src) {
+      unresolved.push(`clip:${clipKey} (file ${cl.file} not found in ${castDir})`)
+      continue
+    }
+    const base = path.basename(src)
+    const rel = `cast/${base}`
+    if (!dryRun) {
+      fs.mkdirSync(castOutDir, { recursive: true })
+      const dst = path.join(castOutDir, base)
+      if (path.resolve(src) !== path.resolve(dst)) fs.copyFileSync(src, dst)
+    }
+    packedClips.push({ ...cl, file: rel })
+  }
+
   if (unresolved.length > 0) {
     throw new Error(`Unresolved custom cast assets: ${unresolved.join(', ')}`)
   }
 
-  if (packedChars.length > 0 || packedProps.length > 0) {
+  if (packedChars.length > 0 || packedProps.length > 0 || packedClips.length > 0) {
     doc.cast = {
       ...(packedChars.length > 0 ? { characters: packedChars } : {}),
-      ...(packedProps.length > 0 ? { props: packedProps } : {})
+      ...(packedProps.length > 0 ? { props: packedProps } : {}),
+      ...(packedClips.length > 0 ? { clips: packedClips } : {})
     }
   } else {
     delete doc.cast
@@ -184,10 +222,11 @@ function main() {
   }
 
   console.log(
-    `[pack-cast] ${dryRun ? '(dry-run) ' : ''}bundled ${packedChars.length} characters, ${packedProps.length} props into ${projectDir}`
+    `[pack-cast] ${dryRun ? '(dry-run) ' : ''}bundled ${packedChars.length} characters, ${packedProps.length} props, ${packedClips.length} clips into ${projectDir}`
   )
   for (const c of packedChars) console.log(`  char: person.mocap.${c.key} -> ${c.file}`)
   for (const p of packedProps) console.log(`  prop: prop.custom.${p.key} -> ${p.file}`)
+  for (const cl of packedClips) console.log(`  clip: ${cl.key} -> ${cl.file}`)
 }
 
 main()

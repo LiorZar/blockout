@@ -13,6 +13,7 @@ import {
   CUSTOM_PROP_KINDS,
   defaultPropGeometry,
   importCastCharacterInStore,
+  importCastClipInStore,
   importCustomPropInStore,
   packProjectCastInStore,
   slugifyCastKey
@@ -985,7 +986,7 @@ function ProjectCastControls(): JSX.Element {
   const setPlacingAsset = useStore((s) => s.setPlacingAsset)
   const toast = useStore((s) => s.toast)
 
-  const [mode, setMode] = useState<'none' | 'char' | 'prop'>('none')
+  const [mode, setMode] = useState<'none' | 'char' | 'prop' | 'clip'>('none')
   const [busy, setBusy] = useState(false)
   const [sourcePath, setSourcePath] = useState('')
   const [name, setName] = useState('')
@@ -996,9 +997,14 @@ function ProjectCastControls(): JSX.Element {
   const [propKind, setPropKind] = useState<CustomPropKind>('sword')
   const [propHand, setPropHand] = useState<'L' | 'R'>('R')
   const [propHeight, setPropHeight] = useState('1.0')
+  const [clipChar, setClipChar] = useState('')
+  const [clipFps, setClipFps] = useState('24')
+  const [clipLoop, setClipLoop] = useState(false)
+  const [clipInPlace, setClipInPlace] = useState(false)
 
   const chars = doc?.cast?.characters ?? []
   const props = doc?.cast?.props ?? []
+  const castClips = doc?.cast?.clips ?? []
 
   const resetForm = (): void => {
     setMode('none')
@@ -1105,6 +1111,49 @@ function ProjectCastControls(): JSX.Element {
     }
   }
 
+  const startClipImport = async (): Promise<void> => {
+    if (!projectFolder) {
+      toast('Save the project to a folder before importing animation clips.', 'error')
+      return
+    }
+    const picked = await window.blockout.pickFile([
+      { name: 'Mixamo Animation Clips (FBX)', extensions: ['fbx'] }
+    ])
+    if (!picked) return
+    const slug = slugifyCastKey(picked)
+    setSourcePath(picked)
+    setKey(slug)
+    setName(slug)
+    setClipChar(chars[0]?.name ?? '')
+    setClipFps('24')
+    setClipLoop(false)
+    setClipInPlace(false)
+    setMode('clip')
+  }
+
+  const submitClip = async (): Promise<void> => {
+    if (busy || !sourcePath || !key.trim()) return
+    setBusy(true)
+    try {
+      const fps = Number(clipFps)
+      const res = await importCastClipInStore({
+        sourcePath,
+        key: key.trim(),
+        name: name.trim() || key.trim(),
+        character: clipChar.trim() || undefined,
+        fps: Number.isFinite(fps) && fps > 0 ? fps : 24,
+        loop: clipLoop,
+        inPlace: clipInPlace
+      })
+      toast(`Bundled animation clip "${res.key}" (${res.file}).`, 'success')
+      resetForm()
+    } catch (e) {
+      toast(`Import clip failed: ${(e as Error).message}`, 'error')
+    } finally {
+      setBusy(false)
+    }
+  }
+
   const onPack = async (): Promise<void> => {
     if (busy) return
     if (!projectFolder) {
@@ -1116,15 +1165,16 @@ function ProjectCastControls(): JSX.Element {
       const res = await packProjectCastInStore({ save: true })
       const cCount = res.packedCharacters.length
       const pCount = res.packedProps.length
-      if (cCount + pCount === 0 && res.unresolved.length === 0) {
-        toast('No custom cast characters or props in this project to pack.', 'info')
+      const clCount = res.packedClips.length
+      if (cCount + pCount + clCount === 0 && res.unresolved.length === 0) {
+        toast('No custom cast models or clips in this project to pack.', 'info')
       } else if (res.unresolved.length > 0) {
         toast(
-          `Packed ${cCount} chars, ${pCount} props; unresolved: ${res.unresolved.join(', ')}`,
+          `Packed ${cCount} chars, ${pCount} props, ${clCount} clips; unresolved: ${res.unresolved.join(', ')}`,
           'error'
         )
       } else {
-        toast(`Packed ${cCount} char${cCount === 1 ? '' : 's'}, ${pCount} prop${pCount === 1 ? '' : 's'} into cast/ and saved.`, 'success')
+        toast(`Packed ${cCount} char${cCount === 1 ? '' : 's'}, ${pCount} prop${pCount === 1 ? '' : 's'}, ${clCount} clip${clCount === 1 ? '' : 's'} into cast/ and saved.`, 'success')
       }
     } catch (e) {
       toast(`Pack Cast failed: ${(e as Error).message}`, 'error')
@@ -1143,7 +1193,7 @@ function ProjectCastControls(): JSX.Element {
       }}
     >
       <div className="panel-title" style={{ marginBottom: 6 }}>
-        Project Cast ({chars.length} chars · {props.length} props)
+        Project Cast ({chars.length} chars · {props.length} props · {castClips.length} clips)
       </div>
       {(chars.length > 0 || props.length > 0) && (
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginBottom: 6 }}>
@@ -1269,6 +1319,50 @@ function ProjectCastControls(): JSX.Element {
         </div>
       )}
 
+      {mode === 'clip' && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginBottom: 6 }}>
+          <div className="field-row">
+            <div className="field" style={{ flex: 1 }}>
+              <label>Clip key</label>
+              <input type="text" value={key} onChange={(e) => setKey(e.target.value)} />
+            </div>
+            <div className="field" style={{ flex: 1 }}>
+              <label>FPS</label>
+              <input type="number" min={1} max={120} step={1} value={clipFps} onChange={(e) => setClipFps(e.target.value)} />
+            </div>
+          </div>
+          <div className="field">
+            <label>Source character (A-rest rig)</label>
+            <select value={clipChar} onChange={(e) => setClipChar(e.target.value)}>
+              <option value="">Default (male bot)</option>
+              {chars.map((c) => (
+                <option key={c.key} value={c.name}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="field-row" style={{ gap: 10 }}>
+            <label style={{ fontSize: 11, display: 'flex', alignItems: 'center', gap: 4, cursor: 'pointer' }}>
+              <input type="checkbox" checked={clipLoop} onChange={(e) => setClipLoop(e.target.checked)} style={{ width: 'auto' }} />
+              Loop
+            </label>
+            <label style={{ fontSize: 11, display: 'flex', alignItems: 'center', gap: 4, cursor: 'pointer' }}>
+              <input type="checkbox" checked={clipInPlace} onChange={(e) => setClipInPlace(e.target.checked)} style={{ width: 'auto' }} />
+              In-place
+            </label>
+          </div>
+          <div className="field-row">
+            <button className="btn small primary" style={{ flex: 1 }} disabled={busy} onClick={() => void submitClip()}>
+              {busy ? 'Sampling…' : 'Bundle Clip'}
+            </button>
+            <button className="btn small" disabled={busy} onClick={resetForm}>
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
+
       <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
         <button
           className="btn small"
@@ -1287,6 +1381,15 @@ function ProjectCastControls(): JSX.Element {
           title="Import a standalone held weapon or shield (.glb) into this project's cast/ folder"
         >
           ＋ Import Held Prop…
+        </button>
+        <button
+          className="btn small"
+          style={{ width: '100%' }}
+          disabled={busy}
+          onClick={() => void startClipImport()}
+          title="Import a custom Mixamo-skeleton animation clip (.fbx) into this project's cast/ folder"
+        >
+          ＋ Import Animation Clip (.fbx)…
         </button>
         <button
           className="btn small"

@@ -102,8 +102,11 @@ export const CONTACT = 0.02
 /** An in-place take's hips end within this ahead of where they start (m): more is travel to take out. */
 const IN_PLACE = 0.25
 
-const CLIPS = new Map<string, MocapClip>()
+const GLOBAL_CLIPS = new Map<string, MocapClip>()
+const PROJECT_CLIPS = new Map<string, MocapClip>()
 let version = 0
+
+export type ClipScope = 'global' | 'project'
 
 /** Left ↔ right counterpart of each core bone. */
 const MIRROR: number[] = MOCAP_BONES.map((b) => {
@@ -118,8 +121,8 @@ function quatAt(a: ArrayLike<number>, i: number): Quat {
   return [a[4 * i]!, a[4 * i + 1]!, a[4 * i + 2]!, a[4 * i + 3]!]
 }
 
-/** Register a clip (throws when its source bot isn't registered or the data is short). */
-export function registerMocapClip(id: string, src: MocapClipSource): MocapClip {
+/** Register a clip (throws when its source bot isn't registered or the data is short). Project scope overrides global clips with the same id. */
+export function registerMocapClip(id: string, src: MocapClipSource, scope: ClipScope = 'global'): MocapClip {
   const rig = mocapRig(src.source)
   if (!rig) throw new Error(`mocap clip ${id}: ${src.source} isn't loaded`)
   const frames = Math.floor(src.hips.length / 3)
@@ -172,12 +175,13 @@ export function registerMocapClip(id: string, src: MocapClipSource): MocapClip {
     GX
   }
   fillClear(clip)
-  CLIPS.set(id, clip)
+  const targetMap = scope === 'project' ? PROJECT_CLIPS : GLOBAL_CLIPS
+  targetMap.set(id, clip)
   // The clips made from this one (and another registered clip).
   for (const [name, d] of Object.entries(RESTED_ARMS)) {
-    const base = CLIPS.get(d.base)
-    const arms = CLIPS.get(d.arms)
-    if ((d.base === id || d.arms === id) && base && arms) CLIPS.set(name, restArms(name, base, arms))
+    const base = mocapClip(d.base)
+    const arms = mocapClip(d.arms)
+    if ((d.base === id || d.arms === id) && base && arms) targetMap.set(name, restArms(name, base, arms))
   }
   version++
   return clip
@@ -246,16 +250,24 @@ function restArms(id: string, base: MocapClip, donor: MocapClip): MocapClip {
 }
 
 export function mocapClip(id: string): MocapClip | undefined {
-  return CLIPS.get(id)
+  return PROJECT_CLIPS.get(id) ?? GLOBAL_CLIPS.get(id)
 }
 
 export function mocapClipIds(): string[] {
-  return [...CLIPS.keys()]
+  return [...new Set([...GLOBAL_CLIPS.keys(), ...PROJECT_CLIPS.keys()])]
+}
+
+/** Forget only project-scoped clips (global library clips stay cached across project switches). */
+export function clearProjectMocapClips(): void {
+  if (PROJECT_CLIPS.size === 0) return
+  PROJECT_CLIPS.clear()
+  version++
 }
 
 /** Forget every clip (tests). */
 export function clearMocapClips(): void {
-  CLIPS.clear()
+  GLOBAL_CLIPS.clear()
+  PROJECT_CLIPS.clear()
   version++
 }
 
@@ -573,7 +585,7 @@ function weightedHead(clip: MocapClip, sample: ClipSample, weight: number | unde
  * from no clip starts from the rig pose of `joints`, grounded on the root.
  */
 export function mocapClipPose(m: MocapDims, st: ClipState, joints?: Record<string, number>): MocapPose | null {
-  const clip = CLIPS.get(st.id)
+  const clip = mocapClip(st.id)
   if (!clip) return null
   const s = weightedHead(clip, clipSample(clip, st.t, st.mirror), st.headWeight, st.mirror)
   // Fork (mocap-backlog): a retargeted bot's planted knees stay put (`contact-lock.ts`).
@@ -582,7 +594,7 @@ export function mocapClipPose(m: MocapDims, st: ClipState, joints?: Record<strin
   const w = Math.min(1, Math.max(0, st.w ?? 1))
   let ends: { a: MocapPose; ca: number; b: MocapPose; cb: number } | undefined
   if (w < 1) {
-    const fc = st.from ? CLIPS.get(st.from.id) : undefined
+    const fc = st.from ? mocapClip(st.from.id) : undefined
     let a: MocapPose
     let ca = 0
     if (fc && st.from) {

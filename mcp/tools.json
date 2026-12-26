@@ -2629,6 +2629,53 @@
     }
   },
   {
+    "name": "import_cast_clip",
+    "title": "Import bundled animation clip",
+    "description": "Copy a custom Mixamo-skeleton animation FBX (e.g. Blender-keyframed fight take) into the open project's cast/ folder, sample and register it in project scope (overriding same-id global clips), and record it in doc.cast.clips in one undo step.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "sourcePath": {
+          "type": "string",
+          "description": "Absolute path to the animation FBX file."
+        },
+        "key": {
+          "type": "string",
+          "description": "Clip id used in ActorMark.clip.id (e.g. \"c0\", \"agatha_fight\")."
+        },
+        "name": {
+          "type": "string",
+          "description": "Optional display name for the clip."
+        },
+        "group": {
+          "type": "string",
+          "description": "Optional group label (e.g. \"Three pushes\")."
+        },
+        "character": {
+          "type": "string",
+          "description": "Source character name, key, or assetId whose A-rest the FBX was authored on (e.g. \"Agatha\", \"agatha\", \"person.mocap.agatha\")."
+        },
+        "fps": {
+          "type": "number",
+          "description": "Sampling rate in frames per second (default 30; use 24 for 24 fps Blender takes)."
+        },
+        "loop": {
+          "type": "boolean",
+          "description": "Whether the clip wraps seamlessly (default false)."
+        },
+        "inPlace": {
+          "type": "boolean",
+          "description": "Whether the clip is in-place instead of carrying root travel (default false)."
+        }
+      },
+      "required": [
+        "sourcePath",
+        "key"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
     "name": "pack_project_cast",
     "title": "Pack project cast models",
     "description": "Bundle every custom rigged character (person.mocap.<key>) and custom held prop (prop.custom.<key>) referenced by the open project into <Project>.blockout/cast/ and record them in project.json (doc.cast) so the project opens and exports with zero grey fallbacks on any machine or Colab VM. Sources default to the local Mixamo library; pass manifestPath and optional sourceDir to pack from an external cast directory.",

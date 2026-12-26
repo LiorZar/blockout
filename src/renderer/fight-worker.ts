@@ -10,7 +10,7 @@
 import { clearCoverage } from '@engine/fight/coverage-clear'
 import { withViews } from '@engine/fight/coverage-memo'
 import { solveFight } from '@engine/fight/solve'
-import { registerMocapClip } from '@engine/mocap/clip'
+import { clearProjectMocapClips, registerMocapClip } from '@engine/mocap/clip'
 import { clearProjectMocapBodies, registerMocapBody } from '@engine/mocap/registry'
 import { clearProjectCustomWeapons, registerCustomWeapon } from '@engine/weapons'
 import type { FightWorkerReply, FightWorkerRequest } from './fight-offthread'
@@ -32,7 +32,8 @@ ctx.onmessage = (e) => {
       else if (m.kind === 'clearProject') {
         clearProjectMocapBodies()
         clearProjectCustomWeapons()
-      } else registerMocapClip(m.id, m.src)
+        clearProjectMocapClips()
+      } else registerMocapClip(m.id, m.src, m.scope)
     } catch (err) {
       const label = m.kind === 'body' ? m.assetId : m.kind === 'weapon' ? m.spec.assetId : m.kind === 'clearProject' ? 'project' : m.id
       broken = `registering ${m.kind} ${label}: ${message(err)}`

@@ -6,7 +6,8 @@
  * PURE: no DOM, no three.js, no Node/Electron imports.
  */
 
-import { CUSTOM_MOCAP_PREFIX, mocapRig } from './mocap/registry'
+import { mocapClip, mocapClipIds } from './mocap/clip'
+import { CUSTOM_MOCAP_PREFIX, isMocapAsset, mocapRig } from './mocap/registry'
 import { CUSTOM_PROP_PREFIX, isCustomPropAsset, weaponSpec } from './weapons'
 import type { ProjectDoc, Scene } from './types'
 
@@ -49,16 +50,35 @@ export interface CastPropEntry {
   radius?: number
 }
 
+export interface CastClipEntry {
+  /** Clip id referenced by `ActorMark.clip.id` (e.g. 'c0', 'agatha_flip'). */
+  key: string
+  /** Project-relative path under cast/ (e.g. 'cast/c0.fbx'). */
+  file: string
+  /** Optional display name. */
+  name?: string
+  /** Optional grouping label (e.g. 'Three pushes'). */
+  group?: string
+  /** Source character name, key, or assetId whose A-rest the FBX was authored on (default: male bot). */
+  character?: string
+  /** Sampling frame rate (default 30). */
+  fps?: number
+  loop?: boolean
+  inPlace?: boolean
+}
+
 export interface ProjectCast {
   /** Project-relative paths under cast/ (e.g. 'cast/agatha_mixamo.glb'). */
   characters?: CastCharacterEntry[]
   /** Project-relative paths under cast/ (e.g. 'cast/wooden-sword.glb'). */
   props?: CastPropEntry[]
+  /** Project-relative paths under cast/ for custom FBX animation clips (e.g. 'cast/c0.fbx'). */
+  clips?: CastClipEntry[]
 }
 
 export interface MissingCastItem {
   assetId: string
-  kind: 'character' | 'prop'
+  kind: 'character' | 'prop' | 'clip'
   entityIds: string[]
   expectedFile?: string
 }
@@ -151,57 +171,105 @@ export function sanitizeCastProps(raw: unknown, normalizePath?: (p: string) => s
   return out
 }
 
+/** Sanitize an array of custom animation clip entries; drops malformed records and non-portable paths. */
+export function sanitizeCastClips(raw: unknown, normalizePath?: (p: string) => string | null): CastClipEntry[] {
+  if (!Array.isArray(raw)) return []
+  const out: CastClipEntry[] = []
+  const seen = new Set<string>()
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue
+    const c = item as Partial<CastClipEntry>
+    if (typeof c.key !== 'string' || !c.key.trim()) continue
+    if (typeof c.file !== 'string' || !c.file.trim()) continue
+    const file = normalizePath ? normalizePath(c.file) : c.file
+    if (!file) continue
+    const key = c.key.trim()
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push({
+      key,
+      file,
+      ...(typeof c.name === 'string' && c.name.trim() ? { name: c.name.trim() } : {}),
+      ...(typeof c.group === 'string' && c.group.trim() ? { group: c.group.trim() } : {}),
+      ...(typeof c.character === 'string' && c.character.trim() ? { character: c.character.trim() } : {}),
+      ...(typeof c.fps === 'number' && Number.isFinite(c.fps) && c.fps > 0 ? { fps: c.fps } : {}),
+      ...(typeof c.loop === 'boolean' ? { loop: c.loop } : {}),
+      ...(typeof c.inPlace === 'boolean' ? { inPlace: c.inPlace } : {})
+    })
+  }
+  return out
+}
+
 /** Sanitize `ProjectDoc.cast`, returning undefined when empty so legacy projects serialize identically. */
 export function sanitizeProjectCast(raw: unknown, normalizePath: (p: string) => string | null): ProjectCast | undefined {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
-  const obj = raw as { characters?: unknown; props?: unknown }
+  const obj = raw as { characters?: unknown; props?: unknown; clips?: unknown }
   const characters = sanitizeCastCharacters(obj.characters, normalizePath)
   const props = sanitizeCastProps(obj.props, normalizePath)
-  if (characters.length === 0 && props.length === 0) return undefined
+  const clips = sanitizeCastClips(obj.clips, normalizePath)
+  if (characters.length === 0 && props.length === 0 && clips.length === 0) return undefined
   return {
     ...(characters.length > 0 ? { characters } : {}),
-    ...(props.length > 0 ? { props } : {})
+    ...(props.length > 0 ? { props } : {}),
+    ...(clips.length > 0 ? { clips } : {})
   }
 }
 
-/** Every custom character (`person.mocap.<key>`) and custom prop (`prop.custom.<key>`) referenced across a project. */
-export function referencedCastAssets(doc: ProjectDoc): { characters: string[]; props: string[] } {
+/** Every custom character (`person.mocap.<key>`), custom prop (`prop.custom.<key>`), and mocap clip id referenced across a project. */
+export function referencedCastAssets(doc: ProjectDoc): { characters: string[]; props: string[]; clips: string[] } {
   const chars = new Set<string>()
   const props = new Set<string>()
+  const clips = new Set<string>()
   for (const scene of doc.scenes) {
+    const mocapEnts = new Set<string>()
     for (const e of scene.entities) {
       if (e.assetId.startsWith(CUSTOM_MOCAP_PREFIX)) chars.add(e.assetId)
       else if (isCustomPropAsset(e.assetId)) props.add(e.assetId)
+      if (isMocapAsset(e.assetId)) mocapEnts.add(e.id)
+    }
+    for (const take of scene.blocking) {
+      for (const track of take.tracks) {
+        if (!mocapEnts.has(track.entityId)) continue
+        for (const m of track.marks) {
+          if (m.clip?.id) clips.add(m.clip.id)
+        }
+      }
     }
   }
-  return { characters: [...chars].sort(), props: [...props].sort() }
+  return { characters: [...chars].sort(), props: [...props].sort(), clips: [...clips].sort() }
 }
 
 /**
  * Pure anti-grey-fallback detector: lists every custom character (`person.mocap.<key>`)
- * not currently registered in `mocapRig()` and every custom held prop (`prop.custom.<key>`)
- * not currently registered in `weaponSpec()`. Built-in `person.mocapMale`/`Female` keep
- * their stand-in mannequin behavior and are not flagged.
+ * not currently registered in `mocapRig()`, every custom held prop (`prop.custom.<key>`)
+ * not currently registered in `weaponSpec()`, and every missing mocap clip referenced
+ * on visible mocap performers (when bundled in `doc.cast.clips`, when the clip library
+ * is loaded, or when referenced on a custom `person.mocap.<key>`).
  */
 export function missingCast(scene: Scene, doc?: ProjectDoc): MissingCastItem[] {
   const charFile = new Map<string, string>()
   const propFile = new Map<string, string>()
+  const clipFile = new Map<string, string>()
   for (const c of doc?.cast?.characters ?? []) charFile.set(castCharacterAssetId(c), c.file)
   for (const p of doc?.cast?.props ?? []) propFile.set(castPropAssetId(p), p.file)
+  for (const cl of doc?.cast?.clips ?? []) clipFile.set(cl.key, cl.file)
 
-  const byAsset = new Map<string, MissingCastItem>()
+  const byKey = new Map<string, MissingCastItem>()
+  const visibleEnts = new Map<string, { assetId: string }>()
   for (const e of scene.entities) {
     if (e.excludeFromExport) continue
+    visibleEnts.set(e.id, e)
     let kind: 'character' | 'prop' | null = null
     if (e.assetId.startsWith(CUSTOM_MOCAP_PREFIX) && !mocapRig(e.assetId)) kind = 'character'
     else if (isCustomPropAsset(e.assetId) && !weaponSpec(e.assetId)) kind = 'prop'
     if (!kind) continue
-    const existing = byAsset.get(e.assetId)
+    const mapKey = `${kind}:${e.assetId}`
+    const existing = byKey.get(mapKey)
     if (existing) {
       existing.entityIds.push(e.id)
     } else {
       const expectedFile = kind === 'character' ? charFile.get(e.assetId) : propFile.get(e.assetId)
-      byAsset.set(e.assetId, {
+      byKey.set(mapKey, {
         assetId: e.assetId,
         kind,
         entityIds: [e.id],
@@ -209,11 +277,42 @@ export function missingCast(scene: Scene, doc?: ProjectDoc): MissingCastItem[] {
       })
     }
   }
-  return [...byAsset.values()].sort((a, b) => a.assetId.localeCompare(b.assetId))
+
+  const anyClipLoaded = mocapClipIds().length > 0
+  for (const take of scene.blocking) {
+    for (const track of take.tracks) {
+      const ent = visibleEnts.get(track.entityId)
+      if (!ent || !isMocapAsset(ent.assetId)) continue
+      const isCustomBot = ent.assetId.startsWith(CUSTOM_MOCAP_PREFIX)
+      for (const m of track.marks) {
+        const clipId = m.clip?.id
+        if (!clipId || mocapClip(clipId)) continue
+        const expectedFile = clipFile.get(clipId)
+        if (!expectedFile && !anyClipLoaded && !isCustomBot) continue
+        const mapKey = `clip:${clipId}`
+        const existing = byKey.get(mapKey)
+        if (existing) {
+          if (!existing.entityIds.includes(track.entityId)) existing.entityIds.push(track.entityId)
+        } else {
+          byKey.set(mapKey, {
+            assetId: clipId,
+            kind: 'clip',
+            entityIds: [track.entityId],
+            ...(expectedFile ? { expectedFile } : {})
+          })
+        }
+      }
+    }
+  }
+
+  return [...byKey.values()].sort((a, b) => a.kind.localeCompare(b.kind) || a.assetId.localeCompare(b.assetId))
 }
 
-/** Human-readable strict-export error naming every missing cast asset and expected file path. */
+/** Human-readable strict-export error naming every missing cast asset/clip and expected file path. */
 export function formatMissingCastError(items: MissingCastItem[]): string {
-  const parts = items.map((m) => (m.expectedFile ? `${m.assetId} (expected ${m.expectedFile})` : m.assetId))
-  return `Cannot export with missing custom cast models (would fall back to grey placeholders): ${parts.join(', ')}. Run pack_project_cast or bundle the GLBs under cast/ (or pass allowFallback: true).`
+  const parts = items.map((m) => {
+    const tag = m.kind === 'clip' ? `clip:${m.assetId}` : m.assetId
+    return m.expectedFile ? `${tag} (expected ${m.expectedFile})` : tag
+  })
+  return `Cannot export with missing custom cast models or clips (would fall back to placeholders): ${parts.join(', ')}. Run pack_project_cast or bundle files under cast/ (or pass allowFallback: true).`
 }

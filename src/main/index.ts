@@ -34,7 +34,7 @@ import {
   uniqueImportFilename
 } from './imports'
 import { mocapLibraryDir, mocapLibraryPath } from '../shared/mocap-library'
-import { sanitizeCastCharacters, sanitizeCastProps } from '../engine/cast'
+import { sanitizeCastCharacters, sanitizeCastClips, sanitizeCastProps } from '../engine/cast'
 import {
   isAllowedExternalUrl,
   isNavigationAllowed,
@@ -465,14 +465,15 @@ ipcMain.handle(
   }
 )
 
-// Fork (project-cast): read a cast manifest JSON file (characters/props metadata only).
+// Fork (project-cast): read a cast manifest JSON file (characters/props/clips metadata only).
 ipcMain.handle('cast:readManifest', async (e, manifestPath: string) => {
   assertMainSender(e)
   const full = resolve(requireStringArg(manifestPath, 'manifestPath'))
-  const parsed = JSON.parse(await readFile(full, 'utf-8')) as { characters?: unknown; props?: unknown }
+  const parsed = JSON.parse(await readFile(full, 'utf-8')) as { characters?: unknown; props?: unknown; clips?: unknown }
   return {
     characters: sanitizeCastCharacters(parsed?.characters),
-    props: sanitizeCastProps(parsed?.props)
+    props: sanitizeCastProps(parsed?.props),
+    clips: sanitizeCastClips(parsed?.clips)
   }
 })
 

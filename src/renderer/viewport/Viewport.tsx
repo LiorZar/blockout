@@ -31,14 +31,14 @@ function MissingCastBanner(): JSX.Element | null {
   if (!scene) return null
   const missing = missingCast(scene, doc ?? undefined)
   if (missing.length === 0) return null
-  const names = missing.map((m) => m.assetId).join(', ')
+  const names = missing.map((m) => (m.kind === 'clip' ? `clip:${m.assetId}` : m.assetId)).join(', ')
 
   const onPack = async (): Promise<void> => {
     if (packing) return
     setPacking(true)
     try {
       const res = await packProjectCastInStore({ save: true, undoLabel: 'pack project cast' })
-      const count = res.packedCharacters.length + res.packedProps.length
+      const count = res.packedCharacters.length + res.packedProps.length + res.packedClips.length
       if (res.unresolved.length > 0) {
         toast(
           `Packed ${count} model${count === 1 ? '' : 's'}; still missing: ${res.unresolved.join(', ')}`,

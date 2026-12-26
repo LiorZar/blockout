@@ -15,6 +15,7 @@ import { missingCast, type CustomPropKind } from '@engine/cast'
 import {
   CUSTOM_PROP_KINDS,
   importCastCharacterInStore,
+  importCastClipInStore,
   importCustomPropInStore,
   packProjectCastInStore
 } from '../cast-actions'
@@ -2225,6 +2226,25 @@ async function execute(action: string, params: Params): Promise<unknown> {
         mass: flt(params, 'mass'),
         radius: flt(params, 'radius'),
         undoLabel: 'agent: import custom prop'
+      })
+    }
+
+    case 'import_cast_clip': {
+      requireDoc()
+      const sourcePath = str(params, 'sourcePath') ?? ''
+      const key = (str(params, 'key') ?? '').trim()
+      if (!sourcePath) throw new Error('import_cast_clip: sourcePath is required.')
+      if (!key) throw new Error('import_cast_clip: key is required (e.g. "c0").')
+      return await importCastClipInStore({
+        sourcePath,
+        key,
+        name: str(params, 'name'),
+        group: str(params, 'group'),
+        character: str(params, 'character'),
+        fps: flt(params, 'fps'),
+        loop: bool(params, 'loop'),
+        inPlace: bool(params, 'inPlace'),
+        undoLabel: 'agent: import cast clip'
       })
     }
 

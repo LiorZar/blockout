@@ -6,6 +6,7 @@
 
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import type { ClaraView } from '../shared/clara-types'
+import type { CastClipEntry } from '../engine/cast'
 import type { MocapManifest, MocapManifestCharacter, MocapManifestProp } from '../shared/mocap-library'
 
 export interface PlatformInfo {
@@ -45,7 +46,7 @@ export interface BlockoutAPI {
     opts?: { fromMocap?: boolean; filename?: string }
   ): Promise<{ relativePath: string; bytes: number }>
   /** Fork (project-cast): read validated characters/props entries from an external cast manifest JSON. */
-  readCastManifest(manifestPath: string): Promise<{ characters: MocapManifestCharacter[]; props: MocapManifestProp[] }>
+  readCastManifest(manifestPath: string): Promise<{ characters: MocapManifestCharacter[]; props: MocapManifestProp[]; clips: CastClipEntry[] }>
   /** Fork (sound): the path of a file dropped on the page (Electron 43 no longer gives File.path). */
   pathForFile(file: File): string
   readProjectFile(folder: string, relativePath: string): Promise<ArrayBuffer>

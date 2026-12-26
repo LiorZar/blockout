@@ -11,6 +11,7 @@ import {
   castPropAssetId,
   referencedCastAssets,
   type CastCharacterEntry,
+  type CastClipEntry,
   type CastPropEntry,
   type CustomPropKind,
   type ProjectCast
@@ -151,7 +152,8 @@ export async function importCastCharacterInStore(
   useStore.getState().mutate(input.undoLabel ?? 'import cast character', (doc) => {
     const cast: ProjectCast = {
       characters: [...(doc.cast?.characters ?? [])],
-      ...(doc.cast?.props?.length ? { props: [...doc.cast.props] } : {})
+      ...(doc.cast?.props?.length ? { props: [...doc.cast.props] } : {}),
+      ...(doc.cast?.clips?.length ? { clips: [...doc.cast.clips] } : {})
     }
     const idx = cast.characters!.findIndex((c) => castCharacterAssetId(c) === assetId)
     if (idx >= 0) cast.characters![idx] = entry
@@ -217,7 +219,8 @@ export async function importCustomPropInStore(
   useStore.getState().mutate(input.undoLabel ?? 'import custom prop', (doc) => {
     const cast: ProjectCast = {
       ...(doc.cast?.characters?.length ? { characters: [...doc.cast.characters] } : {}),
-      props: [...(doc.cast?.props ?? [])]
+      props: [...(doc.cast?.props ?? [])],
+      ...(doc.cast?.clips?.length ? { clips: [...doc.cast.clips] } : {})
     }
     const idx = cast.props!.findIndex((p) => castPropAssetId(p) === assetId)
     if (idx >= 0) cast.props![idx] = entry
@@ -226,6 +229,60 @@ export async function importCustomPropInStore(
   })
   await loadProjectCast(folder, useStore.getState().doc?.cast)
   return { assetId, file: copied.relativePath, bytes: copied.bytes, entry }
+}
+
+export interface ImportCastClipInput {
+  sourcePath: string
+  key: string
+  name?: string
+  group?: string
+  character?: string
+  fps?: number
+  loop?: boolean
+  inPlace?: boolean
+  undoLabel?: string
+}
+
+export interface ImportCastClipResult {
+  key: string
+  file: string
+  bytes: number
+  entry: CastClipEntry
+}
+
+export async function importCastClipInStore(
+  input: ImportCastClipInput
+): Promise<ImportCastClipResult> {
+  const s = useStore.getState()
+  const folder = s.projectFolder
+  if (!folder) throw new Error('import_cast_clip: save the project to a folder first.')
+  const key = input.key.trim()
+  if (!input.sourcePath) throw new Error('import_cast_clip: sourcePath is required.')
+  if (!key) throw new Error('import_cast_clip: key is required (e.g. "c0").')
+  const copied = await window.blockout.importCastFile(folder, input.sourcePath)
+  const entry: CastClipEntry = {
+    key,
+    file: copied.relativePath,
+    ...(input.name?.trim() ? { name: input.name.trim() } : {}),
+    ...(input.group?.trim() ? { group: input.group.trim() } : {}),
+    ...(input.character?.trim() ? { character: input.character.trim() } : {}),
+    ...(input.fps && Number.isFinite(input.fps) && input.fps > 0 ? { fps: input.fps } : {}),
+    ...(input.loop !== undefined ? { loop: input.loop } : {}),
+    ...(input.inPlace !== undefined ? { inPlace: input.inPlace } : {})
+  }
+  useStore.getState().mutate(input.undoLabel ?? 'import cast clip', (doc) => {
+    const cast: ProjectCast = {
+      ...(doc.cast?.characters?.length ? { characters: [...doc.cast.characters] } : {}),
+      ...(doc.cast?.props?.length ? { props: [...doc.cast.props] } : {}),
+      clips: [...(doc.cast?.clips ?? [])]
+    }
+    const idx = cast.clips!.findIndex((c) => c.key === key)
+    if (idx >= 0) cast.clips![idx] = entry
+    else cast.clips!.push(entry)
+    doc.cast = cast
+  })
+  await loadProjectCast(folder, useStore.getState().doc?.cast)
+  return { key, file: copied.relativePath, bytes: copied.bytes, entry }
 }
 
 export interface PackProjectCastOptions {
@@ -238,6 +295,7 @@ export interface PackProjectCastOptions {
 export interface PackProjectCastResult {
   packedCharacters: { assetId: string; file: string; bytes: number }[]
   packedProps: { assetId: string; file: string; bytes: number }[]
+  packedClips: { key: string; file: string; bytes: number }[]
   unresolved: string[]
   saved: boolean
 }
@@ -263,8 +321,10 @@ export async function packProjectCastInStore(
 
   const extChars = new Map<string, CastCharacterEntry>()
   const extProps = new Map<string, CastPropEntry>()
+  const extClips = new Map<string, CastClipEntry>()
   for (const c of externalManifest?.characters ?? []) extChars.set(castCharacterAssetId(c), c)
   for (const p of externalManifest?.props ?? []) extProps.set(castPropAssetId(p), p)
+  for (const cl of externalManifest?.clips ?? []) extClips.set(cl.key, cl)
 
   const globalChars = new Map<string, CastCharacterEntry>()
   const globalProps = new Map<string, CastPropEntry>()
@@ -273,14 +333,18 @@ export async function packProjectCastInStore(
 
   const existingChars = new Map<string, CastCharacterEntry>()
   const existingProps = new Map<string, CastPropEntry>()
+  const existingClips = new Map<string, CastClipEntry>()
   for (const c of doc.cast?.characters ?? []) existingChars.set(castCharacterAssetId(c), c)
   for (const p of doc.cast?.props ?? []) existingProps.set(castPropAssetId(p), p)
+  for (const cl of doc.cast?.clips ?? []) existingClips.set(cl.key, cl)
 
   const packedCharacters: { assetId: string; file: string; bytes: number }[] = []
   const packedProps: { assetId: string; file: string; bytes: number }[] = []
+  const packedClips: { key: string; file: string; bytes: number }[] = []
   const unresolved: string[] = []
   const nextChars = new Map<string, CastCharacterEntry>(existingChars)
   const nextProps = new Map<string, CastPropEntry>(existingProps)
+  const nextClips = new Map<string, CastClipEntry>(existingClips)
 
   for (const assetId of refs.characters) {
     const ext = extChars.get(assetId)
@@ -340,13 +404,41 @@ export async function packProjectCastInStore(
     }
   }
 
+  // Bundle referenced custom clips from explicit external manifest (never copies stock global Mixamo clips).
+  for (const clipKey of refs.clips) {
+    const ext = extClips.get(clipKey)
+    const cur = existingClips.get(clipKey)
+    let entry: CastClipEntry | null = null
+    let copied: { relativePath: string; bytes: number } | null = null
+    if (ext && extBase) {
+      copied = await window.blockout.importCastFile(folder, joinExt(extBase, ext.file))
+      entry = { ...ext, file: copied.relativePath }
+    } else if (cur) {
+      try {
+        const buf = await window.blockout.readProjectFile(folder, cur.file)
+        copied = { relativePath: cur.file, bytes: buf.byteLength }
+        entry = cur
+      } catch {
+        entry = null
+      }
+    }
+    if (entry && copied) {
+      nextClips.set(clipKey, entry)
+      packedClips.push({ key: clipKey, file: copied.relativePath, bytes: copied.bytes })
+    } else if (ext || cur) {
+      unresolved.push(`clip:${clipKey}`)
+    }
+  }
+
   const charsArr = [...nextChars.values()]
   const propsArr = [...nextProps.values()]
+  const clipsArr = [...nextClips.values()]
   useStore.getState().mutate(opts?.undoLabel ?? 'pack project cast', (d) => {
-    if (charsArr.length > 0 || propsArr.length > 0) {
+    if (charsArr.length > 0 || propsArr.length > 0 || clipsArr.length > 0) {
       d.cast = {
         ...(charsArr.length > 0 ? { characters: charsArr } : {}),
-        ...(propsArr.length > 0 ? { props: propsArr } : {})
+        ...(propsArr.length > 0 ? { props: propsArr } : {}),
+        ...(clipsArr.length > 0 ? { clips: clipsArr } : {})
       }
     } else {
       delete d.cast
@@ -359,5 +451,5 @@ export async function packProjectCastInStore(
     if (!res.ok) throw new Error(`pack_project_cast: cast bundled, but save failed: ${res.error}`)
     saved = true
   }
-  return { packedCharacters, packedProps, unresolved, saved }
+  return { packedCharacters, packedProps, packedClips, unresolved, saved }
 }

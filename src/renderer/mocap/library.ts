@@ -15,7 +15,7 @@ import * as THREE from 'three'
 import { FBXLoader } from 'three/examples/jsm/loaders/FBXLoader.js'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import { castCharacterAssetId, type ProjectCast } from '@engine/cast'
-import { mocapClip, mocapClipIds, registerMocapClip, type MocapClipSource } from '@engine/mocap/clip'
+import { clearProjectMocapClips, mocapClip, mocapClipIds, registerMocapClip, type ClipScope, type MocapClipSource } from '@engine/mocap/clip'
 import { clipWarp } from '@engine/mocap/gait-clips'
 import {
   clearProjectMocapBodies,
@@ -65,8 +65,6 @@ let projectCastSeq = 0
 let projectCastDone = true
 let clips: MocapManifestClip[] = []
 let loads = 0
-/** Fork (qa-fixes): clips sampled and registered so far. */
-let sampled = 0
 
 function activeTemplate(assetId: string): MocapTemplate | undefined {
   return PROJECT_TEMPLATES.get(assetId) ?? GLOBAL_TEMPLATES.get(assetId)
@@ -153,18 +151,38 @@ export function mocapTemplate(assetId: string): MocapTemplate | undefined {
   return mocapRig(assetId) ? activeTemplate(assetId) : undefined
 }
 
-/** Drop only project-scoped custom characters and held props (global library + 125 clips stay cached). */
+/** Drop only project-scoped custom characters, held props, and clips (global library + stock clips stay cached). */
 export function clearProjectCast(): void {
-  const had = PROJECT_TEMPLATES.size > 0
+  const had = PROJECT_TEMPLATES.size > 0 || mocapClipIds().length > 0
   PROJECT_TEMPLATES.clear()
   clearProjectMocapBodies()
   clearProjectCustomWeapons()
   clearProjectCustomPropTemplates()
+  clearProjectMocapClips()
   relayMocap({ kind: 'clearProject' })
   if (had) notify()
 }
 
-/** Load a project's bundled cast characters and props from `<projectFolder>/cast/` into project scope. */
+/** Resolve a clip's source character name / key / assetId against project templates first, then global templates. */
+function resolveClipSource(character: string | undefined, projByKey: Map<string, string>): { source: string; tpl: MocapTemplate } | null {
+  const want = character?.trim()
+  if (want) {
+    const projId = projByKey.get(want) ?? projByKey.get(want.toLowerCase())
+    if (projId && PROJECT_TEMPLATES.has(projId)) return { source: projId, tpl: PROJECT_TEMPLATES.get(projId)! }
+    if (GLOBAL_TEMPLATES.has(want)) return { source: want, tpl: GLOBAL_TEMPLATES.get(want)! }
+    const lower = want.toLowerCase()
+    for (const [id, tpl] of GLOBAL_TEMPLATES) {
+      if (tpl.name === want || tpl.name.toLowerCase() === lower) return { source: id, tpl }
+    }
+  }
+  const male = activeTemplate(BODY_ASSET.male)
+  if (male) return { source: BODY_ASSET.male, tpl: male }
+  for (const [id, tpl] of PROJECT_TEMPLATES) return { source: id, tpl }
+  for (const [id, tpl] of GLOBAL_TEMPLATES) return { source: id, tpl }
+  return null
+}
+
+/** Load a project's bundled cast characters, held props, and custom animation clips from `<projectFolder>/cast/` into project scope. */
 export function loadProjectCast(projectFolder: string | null, cast: ProjectCast | undefined): Promise<void> {
   const seq = ++projectCastSeq
   projectCastDone = false
@@ -172,13 +190,16 @@ export function loadProjectCast(projectFolder: string | null, cast: ProjectCast 
     clearProjectCast()
     const chars = cast?.characters ?? []
     const props = cast?.props ?? []
+    const castClips = cast?.clips ?? []
     const api = typeof window !== 'undefined' ? window.blockout : undefined
-    if (!projectFolder || !api?.readProjectFile || (chars.length === 0 && props.length === 0)) {
+    if (!projectFolder || !api?.readProjectFile || (chars.length === 0 && props.length === 0 && castClips.length === 0)) {
       if (seq === projectCastSeq) projectCastDone = true
       return
     }
     let loadedChars = 0
     let loadedProps = 0
+    let loadedClips = 0
+    const projByKey = new Map<string, string>()
     for (const c of chars) {
       if (seq !== projectCastSeq) return
       const assetId = castCharacterAssetId(c)
@@ -196,6 +217,11 @@ export function loadProjectCast(projectFolder: string | null, cast: ProjectCast 
         }
         const t = registerMocapTemplate(assetId, root, c.name, meta, 'project')
         const rig = mocapRig(assetId)!
+        projByKey.set(c.name, assetId)
+        projByKey.set(c.name.toLowerCase(), assetId)
+        projByKey.set(c.key, assetId)
+        projByKey.set(c.key.toLowerCase(), assetId)
+        projByKey.set(assetId, assetId)
         loadedChars++
         console.log(`[mocap] project ${c.name} as ${assetId}: ${t.bindLocal.size} bones, ${rig.points.length} floor points, ${rig.capsules.length} capsules`)
       } catch (e) {
@@ -216,11 +242,49 @@ export function loadProjectCast(projectFolder: string | null, cast: ProjectCast 
         console.warn(`[mocap] project prop ${p.name} (${p.file}) didn't load: ${e instanceof Error ? e.message : String(e)}`)
       }
     }
+    if (castClips.length > 0) {
+      // If any bundled clip targets a global bot (or omits character), wait for the global library first.
+      const needsGlobal = castClips.some((cl) => !cl.character || !projByKey.has(cl.character.trim().toLowerCase()))
+      if (needsGlobal && loading) {
+        await loading.catch(() => undefined)
+        if (seq !== projectCastSeq) return
+      }
+      for (const cl of castClips) {
+        if (seq !== projectCastSeq) return
+        const resolved = resolveClipSource(cl.character, projByKey)
+        if (!resolved) {
+          console.warn(`[mocap] project clip ${cl.key} (${cl.file}): source character "${cl.character ?? 'default'}" isn't loaded`)
+          continue
+        }
+        try {
+          const buf = await api.readProjectFile(projectFolder, cl.file)
+          if (seq !== projectCastSeq) return
+          const src = await parseElsewhere(buf, {
+            unit: resolved.tpl.unit,
+            fps: cl.fps ?? 30,
+            source: resolved.source,
+            loop: cl.loop,
+            inPlace: cl.inPlace
+          })
+          if (seq !== projectCastSeq) return
+          if (src) registerClip(cl.key, src, 'project')
+          else registerClipTake(cl.key, new FBXLoader().parse(buf, ''), resolved.source, { fps: cl.fps, loop: cl.loop, inPlace: cl.inPlace }, 'project')
+          loadedClips++
+          console.log(`[mocap] project clip ${cl.key} (${cl.file}) on ${resolved.source}`)
+        } catch (e) {
+          console.warn(`[mocap] project clip ${cl.key} (${cl.file}) didn't load: ${e instanceof Error ? e.message : String(e)}`)
+        }
+      }
+      if (!globalLoadingActive && parsing.size === 0) {
+        parser?.terminate()
+        parser = undefined
+      }
+    }
     if (seq !== projectCastSeq) return
     projectCastDone = true
-    console.log(`[mocap] project cast: ${loadedChars}/${chars.length} characters, ${loadedProps}/${props.length} props`)
+    console.log(`[mocap] project cast: ${loadedChars}/${chars.length} characters, ${loadedProps}/${props.length} props, ${loadedClips}/${castClips.length} clips`)
     notify()
-    if (sampled > 0) warmClipWarps()
+    if (mocapClipIds().length > 0) warmClipWarps()
   })()
   projectCastLoading = job
   return job
@@ -233,6 +297,7 @@ export function mocapClips(): MocapManifestClip[] {
 
 /** Fork (speed): parses the clip files off the main thread (clip-worker.ts); null once it can't be used. */
 let parser: Worker | null | undefined
+let globalLoadingActive = false
 const parsing = new Map<number, (src: MocapClipSource | null) => void>()
 let jobs = 0
 
@@ -264,17 +329,23 @@ function parseElsewhere(file: ArrayBuffer, opts: ClipJob['opts']): Promise<Mocap
 }
 
 /** Register a sampled clip with the engine and the fight solver's worker. */
-function registerClip(id: string, src: MocapClipSource): void {
-  registerMocapClip(id, src)
-  relayMocap({ kind: 'clip', id, src }) // fork (fight-speed): the fight solver's worker registers it too
+function registerClip(id: string, src: MocapClipSource, scope: ClipScope = 'global'): void {
+  registerMocapClip(id, src, scope)
+  relayMocap({ kind: 'clip', id, src, scope }) // fork (fight-speed): the fight solver's worker registers it too
 }
 
 /** Sample a parsed clip file and register it with the engine (the loader's way in, and the tests'). */
-export function registerClipTake(id: string, root: THREE.Object3D, source: string, opts: { fps?: number; loop?: boolean; inPlace?: boolean } = {}): void {
+export function registerClipTake(
+  id: string,
+  root: THREE.Object3D,
+  source: string,
+  opts: { fps?: number; loop?: boolean; inPlace?: boolean } = {},
+  scope: ClipScope = 'global'
+): void {
   const t = activeTemplate(source)
   const take = (root as THREE.Object3D & { animations?: THREE.AnimationClip[] }).animations?.[0]
   if (!t || !take) throw new Error(`clip ${id}: ${t ? 'no take in the file' : `${source} isn't loaded`}`)
-  registerClip(id, readClipTake(root, take, { unit: t.unit, fps: opts.fps ?? 30, source, loop: opts.loop, inPlace: opts.inPlace }))
+  registerClip(id, readClipTake(root, take, { unit: t.unit, fps: opts.fps ?? 30, source, loop: opts.loop, inPlace: opts.inPlace }), scope)
 }
 
 function notify(): void {
@@ -286,6 +357,8 @@ function notify(): void {
 export function loadMocapLibrary(): Promise<void> {
   const fresh = !loading
   loading ??= (async () => {
+    globalLoadingActive = true
+    try {
     const api = window.blockout
     let manifest: MocapManifest | null = null
     try {
@@ -337,16 +410,20 @@ export function loadMocapLibrary(): Promise<void> {
         if (src) registerClip(c.key, src)
         else registerClipTake(c.key, new FBXLoader().parse(file, ''), source, { fps: c.fps, loop: c.loop, inPlace: c.inPlace })
         ok++
-        sampled++
       } catch (e) {
         console.warn(`[mocap] clip ${c.key} (${c.file}) didn't load: ${e instanceof Error ? e.message : String(e)}`)
       }
     }
-    parser?.terminate()
-    parser = undefined
+    if (parsing.size === 0) {
+      parser?.terminate()
+      parser = undefined
+    }
     console.log(`[mocap] library: ${manifest.characters.length} characters, ${manifest.clips.length} clips, ${ok} sampled`)
     notify()
     warmClipWarps()
+    } finally {
+      globalLoadingActive = false
+    }
   })()
   // Fork (qa-fixes, mocap-qa bug 3): tools that cast or move bots wait for it (control/handler.ts, store.ts fightNotice).
   if (fresh) trackMocapLoad(loading)
@@ -373,7 +450,7 @@ function warmClipWarps(): void {
 
 /** Fork (qa-fixes): whether the library and active project cast have finished loading, the bots loaded and the clips sampled. */
 export function mocapStatus(): { ready: boolean; bots: string[]; clips: number } {
-  return { ready: mocapLoadDone() && projectCastDone, bots: activeTemplateIds(), clips: sampled }
+  return { ready: mocapLoadDone() && projectCastDone, bots: activeTemplateIds(), clips: mocapClipIds().length }
 }
 
 /** Resolves when both the machine-local Mixamo library and the open project's bundled cast have loaded. */
