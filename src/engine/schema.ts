@@ -296,7 +296,9 @@ function migrateProject(doc: ProjectDoc): ProjectDoc {
   if (cast) doc.cast = cast
   else delete doc.cast
   for (const scene of doc.scenes) {
-    // Fork (fx-style): sanitize optional custom effect rendering flags on entities.
+    // Fork (cube-standins): sanitize optional scene cube-stand-ins mode toggle.
+    if (scene.cubeStandIns !== true) delete scene.cubeStandIns
+    // Fork (fx-style & cube-standins): sanitize optional custom effect and cube-stand-in flags on entities.
     for (const entity of scene.entities) {
       if (entity.unlit !== true) delete entity.unlit
       if (entity.noShadow !== true) delete entity.noShadow
@@ -306,6 +308,8 @@ function migrateProject(doc: ProjectDoc): ProjectDoc {
       } else {
         delete entity.glow
       }
+      if (typeof entity.cubeStandIn !== 'boolean') delete entity.cubeStandIn
+      if (typeof entity.cubeColor !== 'string' || !entity.cubeColor.trim()) delete entity.cubeColor
     }
     // Fork: held weapons — drop dangling or impossible heldBy links.
     sanitizeHolds(scene.entities)

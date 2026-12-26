@@ -8,6 +8,7 @@ import { useMemo, useState } from 'react'
 import { shotIn } from '@engine/shots' // fork: drafts too
 import { useStore } from '../store'
 import { BUILTIN_PROFILES, getProfile } from '@engine/profiles'
+import { buildCubeMap } from '@engine/cube-standins'
 import { generatePrompt } from '@engine/prompt'
 import { readSoon } from '../fight-offthread'
 import { profileWarnings } from '@engine/profile-limits'
@@ -183,6 +184,60 @@ export function DeliverPanel(): JSX.Element {
             Off
           </button>
         </div>
+      </div>
+
+      <div className="field">
+        <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
+          <input
+            type="checkbox"
+            checked={scene.cubeStandIns === true}
+            onChange={(e) => {
+              const on = e.target.checked
+              mutate('toggle cube stand-ins', (d) => {
+                const sc = d.scenes.find((x) => x.id === scene.id)
+                if (!sc) return
+                if (on) sc.cubeStandIns = true
+                else delete sc.cubeStandIns
+              })
+            }}
+            style={{ width: 'auto' }}
+          />
+          🧊 Cube stand-ins (video-model guide)
+        </label>
+        <p style={{ color: 'var(--text-dim)', fontSize: 11, marginTop: 4, lineHeight: 1.45 }}>
+          Replaces cast figures with flat-coloured boxes sized to each body (pale top-front facing
+          edge) and writes <code>cube_map.json</code> + Reference Key into the export.
+        </p>
+        {scene.cubeStandIns && (
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
+            {buildCubeMap(scene).map((c) => (
+              <span
+                key={c.entityId}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 5,
+                  fontSize: 11,
+                  padding: '2px 7px',
+                  borderRadius: 4,
+                  background: 'rgba(255,255,255,0.06)',
+                  border: '1px solid rgba(255,255,255,0.12)'
+                }}
+              >
+                <span
+                  style={{
+                    width: 10,
+                    height: 10,
+                    borderRadius: 2,
+                    background: c.hex,
+                    display: 'inline-block'
+                  }}
+                />
+                {c.name} ({c.colour})
+              </span>
+            ))}
+          </div>
+        )}
       </div>
 
       {progress.running ? (

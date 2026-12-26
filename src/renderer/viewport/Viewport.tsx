@@ -178,6 +178,21 @@ function Hud(): JSX.Element | null {
         <span className="hud-label">{showInside ? '👁' : '🚫'}</span>
         INSIDE
       </button>
+      <button
+        className={scene?.cubeStandIns ? 'active' : ''}
+        onClick={() =>
+          mutate('toggle cube stand-ins', (d) => {
+            const sc = d.scenes.find((x) => x.id === sceneId)
+            if (!sc) return
+            if (sc.cubeStandIns) delete sc.cubeStandIns
+            else sc.cubeStandIns = true
+          })
+        }
+        title="Cube stand-ins (video-model guide): draw every cast performer as a flat-coloured body-sized box with a pale top-front facing edge and export cube_map.json"
+      >
+        <span className="hud-label">🧊</span>
+        CUBES
+      </button>
     </div>
   )
 }

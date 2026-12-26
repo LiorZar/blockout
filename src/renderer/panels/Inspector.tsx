@@ -972,6 +972,62 @@ function EntityInspector({
       {isPerson && <PoseSection entity={entity} editEntity={editEntity} />}
       {entity.assetId.startsWith('custom.') && <CustomAnimSection entity={entity} editEntity={editEntity} />}
 
+      {!entity.heldBy && (
+        <div className="panel-section">
+          <div className="panel-title">Cube stand-in (video guide)</div>
+          <div className="field">
+            <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
+              <input
+                type="checkbox"
+                checked={
+                  entity.cubeStandIn !== undefined
+                    ? entity.cubeStandIn
+                    : entity.assetId.startsWith('person.') || entity.assetId.startsWith('animal.')
+                }
+                onChange={(e) => {
+                  const on = e.target.checked
+                  editEntity('cube stand-in', (en) => {
+                    en.cubeStandIn = on
+                  })
+                }}
+                style={{ width: 'auto' }}
+              />
+              Show as coloured cube in Cubes mode
+            </label>
+          </div>
+          <div className="field-row" style={{ alignItems: 'center', gap: 6 }}>
+            <div className="field" style={{ flex: 1 }}>
+              <label>Cube colour (optional hex)</label>
+              <input
+                type="text"
+                placeholder="Auto palette (e.g. #1976FF)"
+                value={entity.cubeColor ?? ''}
+                onChange={(e) => {
+                  const v = e.target.value.trim()
+                  editEntity('cube color', (en) => {
+                    if (v) en.cubeColor = v
+                    else delete en.cubeColor
+                  })
+                }}
+              />
+            </div>
+            {entity.cubeColor && (
+              <button
+                className="btn small"
+                style={{ marginTop: 14 }}
+                onClick={() =>
+                  editEntity('clear cube color', (en) => {
+                    delete en.cubeColor
+                  })
+                }
+              >
+                Auto
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
       {weaponSpec(entity.assetId) && <HeldBySection scene={scene} entity={entity} />}
       {canHoldWeapons(entity.assetId) && <ArmSection scene={scene} entity={entity} />}
 

@@ -10,6 +10,7 @@ import * as THREE from 'three'
 import { ASPECT_RATIOS } from '@engine/camera'
 import { exportFrameCount } from '@engine/export-frames'
 import { shotWindow } from '@engine/drama/shot-window'
+import { buildCubeMap, buildCubeMapDocument, type CubeStandInEntry } from '@engine/cube-standins'
 import { generatePrompt } from '@engine/prompt'
 import { getProfile, BUILTIN_PROFILES, type GeneratorProfile } from '@engine/profiles'
 import { encoderMaxKbps } from '@engine/profile-limits'
@@ -35,11 +36,14 @@ export interface ExportOptions {
   resolution?: ExportResolution
   /** Allow exporting even if custom cast characters/props are missing (default false: fail loudly). */
   allowFallback?: boolean
+  /** Fork (cube-standins): override scene.cubeStandIns for this export. */
+  cubeStandIns?: boolean
 }
 
 export interface ExportResult {
   ok: boolean
   packagePath?: string
+  cubeMapPath?: string
   error?: string
 }
 
@@ -193,13 +197,20 @@ async function renderPassToMp4(
   }
 }
 
-function buildMetadata(scene: Scene, shot: Shot, profile: GeneratorProfile): string {
+function buildMetadata(
+  scene: Scene,
+  shot: Shot,
+  profile: GeneratorProfile,
+  cubeOpts?: { cubeStandIns?: boolean; cubeMap?: CubeStandInEntry[] }
+): string {
   const evaluator = new ShotEvaluator(scene, shot)
   const take = scene.blocking.find((b) => b.id === shot.blockingTakeId)
   const window = shotWindow(evaluator)
+  const useCubes = cubeOpts?.cubeStandIns ?? Boolean(scene.cubeStandIns)
   const meta = {
     generator: { app: 'Blockout', schema: 1 },
     profile: { id: profile.id, name: profile.name },
+    ...(useCubes ? { cubeStandIns: true, cubeMap: cubeOpts?.cubeMap ?? buildCubeMap(scene) } : {}),
     shot: {
       name: shot.name,
       duration: shot.duration,
@@ -321,8 +332,9 @@ async function exportShotInternal(opts: ExportOptions, keepLock: boolean): Promi
           : 'viewport not ready'
     return { ok: false, error: `Cannot export: ${missing}.` }
   }
+  const useCubes = opts.cubeStandIns ?? Boolean(scene.cubeStandIns)
   if (!opts.allowFallback) {
-    const missing = missingCast(scene, doc)
+    const missing = missingCast(scene, doc).filter((m) => !useCubes || m.kind === 'clip')
     if (missing.length > 0) {
       const error = formatMissingCastError(missing)
       s.setExportProgress({ running: keepLock, error })
@@ -359,7 +371,9 @@ async function exportShotInternal(opts: ExportOptions, keepLock: boolean): Promi
   const isCancelled = (): boolean => useStore.getState().exportProgress.cancelRequested
 
   manager.suspendLive = true
+  manager.setCubeModeOverride?.(opts.cubeStandIns ?? null)
   try {
+    const cubeMap = useCubes ? (manager.cubeMap?.() ?? buildCubeMap(scene)) : undefined
     let done = 0
     for (const pass of passes) {
       const suffix = pass === 'clean' ? 'reference' : pass
@@ -429,9 +443,18 @@ async function exportShotInternal(opts: ExportOptions, keepLock: boolean): Promi
 
     // --- Prompt, metadata, ComfyUI workflow
     // Fork (fight-speed): the prompt's fights solve in the fight worker (a bot fight takes seconds).
-    const prompt = await offThread(() => generatePrompt(scene, shot, profile))
+    const promptOpts = useCubes ? { cubeStandIns: true, cubeMap } : { cubeStandIns: false }
+    const prompt = await offThread(() => generatePrompt(scene, shot, profile, promptOpts))
     await window.blockout.exportWriteFile(`${pkg}/prompt.txt`, prompt + '\n')
-    await window.blockout.exportWriteFile(`${pkg}/metadata.json`, buildMetadata(scene, shot, profile))
+    await window.blockout.exportWriteFile(`${pkg}/metadata.json`, buildMetadata(scene, shot, profile, promptOpts))
+    let cubeMapPath: string | undefined
+    if (useCubes && cubeMap) {
+      cubeMapPath = `${pkg}/cube_map.json`
+      await window.blockout.exportWriteFile(
+        cubeMapPath,
+        JSON.stringify(buildCubeMapDocument(scene, shot, cubeMap), null, 2) + '\n'
+      )
+    }
     // Fork (export-look): a previs profile feeds the clip itself to a hosted model, so no ComfyUI workflow.
     if (profile.promptStyle !== 'previs' && (profile.refModes.includes('depthVideo') || profile.id.startsWith('wan') || profile.id.startsWith('ltx'))) {
       const workflow = buildComfyWorkflow(profile, shot, `${sanitize(shot.name)}_depth.mp4`, prompt)
@@ -452,6 +475,7 @@ async function exportShotInternal(opts: ExportOptions, keepLock: boolean): Promi
         `  stills/           frame at every camera mark + first/last + top-down blocking diagram`,
         `  prompt.txt        copy-paste prompt tailored to ${profile.name}`,
         `  metadata.json     machine-readable marks/lenses/timings`,
+        cubeMapPath ? `  cube_map.json     colour-to-character key for cube stand-ins (video-model guide)` : null,
         ``
       ]
         .filter((l): l is string => l !== null)
@@ -465,12 +489,13 @@ async function exportShotInternal(opts: ExportOptions, keepLock: boolean): Promi
       error: cancelled ? 'cancelled' : undefined
     })
     if (cancelled) return { ok: false, error: 'cancelled' }
-    return { ok: true, packagePath: pkg }
+    return { ok: true, packagePath: pkg, ...(cubeMapPath ? { cubeMapPath } : {}) }
   } catch (e) {
     const error = e instanceof Error ? e.message : String(e)
     s.setExportProgress({ running: keepLock, error })
     return { ok: false, error }
   } finally {
+    manager.setCubeModeOverride?.(null)
     manager.suspendLive = false
   }
 }
@@ -484,7 +509,8 @@ export async function exportStillAtPlayhead(
   profileId: string,
   resolution: ExportResolution = 'auto',
   showLabels = true,
-  allowFallback = false
+  allowFallback = false,
+  cubeStandIns?: boolean
 ): Promise<ExportResult> {
   await mocapReady() // fork: mocap bots and project-bundled cast render as themselves, never as placeholders
   const s = useStore.getState()
@@ -496,8 +522,9 @@ export async function exportStillAtPlayhead(
   if (!scene || !shot || !folder || !manager) {
     return { ok: false, error: 'Open a project and select a shot first.' }
   }
+  const useCubes = cubeStandIns ?? Boolean(scene.cubeStandIns)
   if (!allowFallback) {
-    const missing = missingCast(scene, doc ?? undefined)
+    const missing = missingCast(scene, doc ?? undefined).filter((m) => !useCubes || m.kind === 'clip')
     if (missing.length > 0) {
       const error = formatMissingCastError(missing)
       s.setExportProgress({ error })
@@ -510,17 +537,28 @@ export async function exportStillAtPlayhead(
   canvas.width = width
   canvas.height = height
   manager.suspendLive = true
+  manager.setCubeModeOverride?.(cubeStandIns ?? null)
   try {
     manager.renderFrameAt(renderer, t, width, height, 'clean', { showLabels })
     const png = await canvasPng(canvas)
     const stamp = exportStamp()
     const out = freshPath(`${folder}/exports/${sanitize(scene.name)}/Shot-${sanitize(shot.name)}/frames/${sanitize(shot.name)}_${t.toFixed(2)}s_${stamp}`, '.png')
     await window.blockout.exportWriteFile(out, png)
+    let cubeMapPath: string | undefined
+    if (useCubes) {
+      const cubeMap = manager.cubeMap?.() ?? buildCubeMap(scene)
+      cubeMapPath = out.replace(/\.png$/i, '_cube_map.json')
+      await window.blockout.exportWriteFile(
+        cubeMapPath,
+        JSON.stringify(buildCubeMapDocument(scene, shot, cubeMap), null, 2) + '\n'
+      )
+    }
     s.setExportProgress({ lastPackagePath: out })
-    return { ok: true, packagePath: out }
+    return { ok: true, packagePath: out, ...(cubeMapPath ? { cubeMapPath } : {}) }
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : String(e) }
   } finally {
+    manager.setCubeModeOverride?.(null)
     manager.suspendLive = false
   }
 }
@@ -529,7 +567,8 @@ export async function exportStillAtPlayhead(
 export async function exportAnimatic(
   profileId: string,
   resolution: ExportResolution = 'auto',
-  allowFallback = false
+  allowFallback = false,
+  cubeStandIns?: boolean
 ): Promise<ExportResult> {
   await mocapReady()
   const s = useStore.getState()
@@ -537,8 +576,9 @@ export async function exportAnimatic(
   const scene = s.scene()
   const folder = s.projectFolder
   if (!scene || !folder) return { ok: false, error: 'No scene.' }
+  const useCubes = cubeStandIns ?? Boolean(scene.cubeStandIns)
   if (!allowFallback) {
-    const missing = missingCast(scene, doc ?? undefined)
+    const missing = missingCast(scene, doc ?? undefined).filter((m) => !useCubes || m.kind === 'clip')
     if (missing.length > 0) {
       const error = formatMissingCastError(missing)
       s.setExportProgress({ error })
@@ -593,7 +633,8 @@ export async function exportAnimatic(
           passes: { clean: true, depth: false, normal: false },
           labels: 'off',
           resolution,
-          allowFallback
+          allowFallback,
+          ...(cubeStandIns !== undefined ? { cubeStandIns } : {})
         },
         true
       )
@@ -614,8 +655,18 @@ export async function exportAnimatic(
       s.setExportProgress({ running: false, error: concat.error })
       return { ok: false, error: concat.error }
     }
+    let cubeMapPath: string | undefined
+    if (useCubes && scene.shots[0]) {
+      const manager = getSceneManager()
+      const cubeMap = manager?.cubeMap?.() ?? buildCubeMap(scene)
+      cubeMapPath = out.replace(/\.mp4$/i, '_cube_map.json')
+      await window.blockout.exportWriteFile(
+        cubeMapPath,
+        JSON.stringify(buildCubeMapDocument(scene, scene.shots[0], cubeMap), null, 2) + '\n'
+      )
+    }
     s.setExportProgress({ running: false, lastPackagePath: out, error: undefined })
-    return { ok: true, packagePath: out }
+    return { ok: true, packagePath: out, ...(cubeMapPath ? { cubeMapPath } : {}) }
   } catch (e) {
     const error = e instanceof Error ? e.message : String(e)
     s.setExportProgress({ running: false, error })

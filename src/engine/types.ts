@@ -116,6 +116,10 @@ export interface Entity {
   glow?: number
   /** Fork (fx-style): additive blending for light/energy effects (implies unlit + noShadow). */
   additive?: boolean
+  /** Fork (cube-standins): explicitly include (true) or exclude (false) this entity when Cube Stand-Ins mode is active. */
+  cubeStandIn?: boolean
+  /** Fork (cube-standins): custom colour override (palette name or "#RRGGBB") in Cube Stand-Ins mode. */
+  cubeColor?: string
   /**
    * Fork (weapons): this weapon is in a person's hand and follows it through
    * every motion (src/engine/weapons.ts). Wins over marks and marriages; a
@@ -626,6 +630,8 @@ export interface Scene {
   dramas?: DramaDoc[]
   /** Fork (floor plan): the floor plan applied to this scene, and the entities and shots it owns (engine/floor-plan.ts). */
   floorPlan?: FloorPlanDoc
+  /** Fork (cube-standins): render cast figures as flat-coloured body-sized boxes with a facing edge for video-model guides. */
+  cubeStandIns?: boolean
   blocking: BlockingTake[]
   shots: Shot[]
   /**

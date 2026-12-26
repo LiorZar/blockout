@@ -10,6 +10,7 @@
  */
 
 import { assetSpec } from './assets'
+import { buildCubeMap, formatCubeMapPrompt, type CubeStandInEntry } from './cube-standins'
 import type { GeneratorProfile } from './profiles'
 import { composePrompt, describeShot } from './prompt-scene'
 import type { LightingPresetId, Scene, Shot } from './types'
@@ -27,13 +28,28 @@ const LIGHTING_WORDS: Record<LightingPresetId, string> = {
   blueHourSky: 'blue-hour twilight sky, deep dusk tones'
 }
 
-export function generatePrompt(scene: Scene, shot: Shot, profile: GeneratorProfile): string {
+export interface GeneratePromptOptions {
+  cubeStandIns?: boolean
+  cubeMap?: CubeStandInEntry[]
+}
+
+export function generatePrompt(
+  scene: Scene,
+  shot: Shot,
+  profile: GeneratorProfile,
+  opts?: GeneratePromptOptions
+): string {
   const lines: string[] = []
+  const cubeMode = opts?.cubeStandIns ?? Boolean(scene.cubeStandIns)
   // Fork: what each grey shape is, the action and the camera (prompt-scene.ts).
   const words = describeShot(scene, shot)
   if (profile.kind === 'image') {
     words.action = []
     words.camera = []
+  }
+  if (cubeMode) {
+    // Cube stand-ins replace proxy shape sentences with the explicit colour-to-character Reference Key.
+    words.proxies = []
   }
   const marks = [...shot.camera.marks].sort((a, b) => a.time - b.time)
   const lens = Math.round(marks[0]?.focalLength ?? 35)
@@ -42,6 +58,12 @@ export function generatePrompt(scene: Scene, shot: Shot, profile: GeneratorProfi
   lines.push(
     `Cinematic shot, ${lens}mm lens, ${shot.aspect}, ${LIGHTING_WORDS[scene.environment.lighting]}.`
   )
+
+  if (cubeMode) {
+    const map = opts?.cubeMap ?? buildCubeMap(scene)
+    const refKey = formatCubeMapPrompt(map)
+    if (refKey) lines.push(refKey)
+  }
 
   // Subjects in one breath — names/labels only, no movement narration (the
   // reference video shows the movement).
@@ -53,7 +75,7 @@ export function generatePrompt(scene: Scene, shot: Shot, profile: GeneratorProfi
       moves || e.label || e.heldBy || cat === 'people' || cat === 'vehicles' || cat === 'animals'
     )
   })
-  if (notable.length > 0 && words.proxies.length === 0) {
+  if (!cubeMode && notable.length > 0 && words.proxies.length === 0) {
     const names = notable.map((e) => {
       const noun = assetSpec(e.assetId).promptNoun
       // Fork: "a sword (the green shape) in A's right hand".
@@ -78,9 +100,11 @@ export function generatePrompt(scene: Scene, shot: Shot, profile: GeneratorProfi
     lines.push(
       'Use the attached video strictly as a motion reference: match the character blocking and movement, and the camera blocking, movement, and tracking, exactly as shown. ' +
         // Fork: labelled shapes are tinted, so "grey" is wrong once the proxy map names them.
-        (words.proxies.length > 0
-          ? 'The shapes are placeholders for the subjects named above — replace them with the real subjects and world while keeping every move the same.'
-          : 'The grey figures are placeholders — replace them with the real subjects and world while keeping every move the same.')
+        (cubeMode
+          ? 'Replace every coloured cube stand-in completely with the character mapped above while keeping every position, size, facing direction, and camera move identical.'
+          : words.proxies.length > 0
+            ? 'The shapes are placeholders for the subjects named above — replace them with the real subjects and world while keeping every move the same.'
+            : 'The grey figures are placeholders — replace them with the real subjects and world while keeping every move the same.')
     )
   } else {
     lines.push(profile.adherenceClause)

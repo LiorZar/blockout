@@ -63,6 +63,8 @@ import { registerDramaGeometry } from '../drama-geometry'
 import { botInput } from '../mocap/scene'
 import { applyCustomStyle, disposeCustomStyle, isEffectEntity } from './custom-style'
 import { CustomAnimPlayer, registerCustomAnims, unregisterCustomAnims } from './custom-anim'
+import { buildCubeMap, type CubeBounds, type CubeStandInEntry } from '@engine/cube-standins'
+import { buildCubeStandIn, disposeCubeStandIn } from './cube-standin'
 
 const RAD2DEG = 180 / Math.PI
 
@@ -90,6 +92,10 @@ interface EntityVisual {
   customRoot?: THREE.Object3D
   /** Fork (custom-anim): deterministic embedded glTF AnimationClip player when the GLB contains animations. */
   customAnim?: CustomAnimPlayer
+  /** Fork (cube-standins): measured local-space bounds of a loaded custom GLB (before entity scale). */
+  customLocalBounds?: CubeBounds
+  /** Fork (cube-standins): active flat-coloured stand-in box replacing the body when cube mode is on. */
+  cubeStandInGroup?: THREE.Group
   /** Fork: a set piece's bounds in the world (what casts shadows), and the entity they were measured for. */
   box?: THREE.Box3
   boxOf?: Entity
@@ -165,6 +171,8 @@ export class SceneManager {
   private poseStates = new Map<string, EntityState[]>()
   private docScene: DocScene | null = null
   private shot: Shot | null = null
+  /** Fork (cube-standins): temporary override during export (null = follow scene.cubeStandIns). */
+  private cubeModeOverride: boolean | null = null
 
   /**
    * Depth pass material: LINEAR view-space depth normalized to the scene's
@@ -518,10 +526,84 @@ export class SceneManager {
     // Fork (main-thread): the overlay's and the selection's shaders compiled in the background, not on the frame a staged fight's marks first show.
     warmOverlay(this.renderer, this.scene, this.freeCam, [this.selectionBox, this.transform.getHelper()])
     this.syncScans()
+    this.syncCubeStandIns()
     this.applyTime(s.time)
     this.syncSelection()
     this.cutaway.forget()
     this.requestDraw()
+  }
+
+  /** Fork (cube-standins): whether cube stand-ins are currently active in the viewport / exporter. */
+  effectiveCubeMode(): boolean {
+    return this.cubeModeOverride ?? Boolean(this.docScene?.cubeStandIns)
+  }
+
+  /** Fork (cube-standins): override cube mode during an export (pass null to restore scene.cubeStandIns). */
+  setCubeModeOverride(mode: boolean | null): void {
+    if (this.cubeModeOverride === mode) return
+    this.cubeModeOverride = mode
+    this.syncCubeStandIns()
+    this.applyHeldWeapons()
+    this.fitShadows()
+    this.requestDraw()
+  }
+
+  /** Fork (cube-standins): local-space bounds of loaded custom GLBs so non-human cast (birds, etc.) fit accurately. */
+  private customBoundsMap(): Map<string, CubeBounds> {
+    const out = new Map<string, CubeBounds>()
+    for (const [id, v] of this.visuals) {
+      if (v.customLocalBounds) out.set(id, v.customLocalBounds)
+    }
+    return out
+  }
+
+  /** Fork (cube-standins): active colour-to-character map using real loaded custom mesh bounds where present. */
+  cubeMap(): CubeStandInEntry[] {
+    if (!this.docScene) return []
+    return buildCubeMap(this.docScene, this.customBoundsMap())
+  }
+
+  /** Fork (cube-standins): swap qualifying cast visuals to/from sharp flat-coloured boxes. */
+  private syncCubeStandIns(): void {
+    const active = this.effectiveCubeMode()
+    const byId = new Map(active && this.docScene ? this.cubeMap().map((c) => [c.entityId, c]) : [])
+    for (const visual of this.visuals.values()) {
+      const entry = byId.get(visual.entity.id)
+      const bodyObj = visual.customRoot ?? visual.built.group
+      if (entry) {
+        const scale =
+          visual.entity.transform.scale > 0 && Number.isFinite(visual.entity.transform.scale)
+            ? visual.entity.transform.scale
+            : 1
+        const lw = entry.dimensions[0] / scale
+        const lh = entry.dimensions[1] / scale
+        const ld = entry.dimensions[2] / scale
+        const key = `${lw.toFixed(4)}|${lh.toFixed(4)}|${ld.toFixed(4)}|${entry.hex.toUpperCase()}`
+        bodyObj.visible = false
+        if (bodyObj.parent === visual.root) visual.root.remove(bodyObj)
+        if (!visual.cubeStandInGroup || visual.cubeStandInGroup.userData.cubeKey !== key) {
+          if (visual.cubeStandInGroup) {
+            visual.root.remove(visual.cubeStandInGroup)
+            disposeCubeStandIn(visual.cubeStandInGroup)
+          }
+          visual.cubeStandInGroup = buildCubeStandIn(lw, lh, ld, entry.hex)
+          visual.root.add(visual.cubeStandInGroup)
+        } else if (visual.cubeStandInGroup.parent !== visual.root) {
+          visual.root.add(visual.cubeStandInGroup)
+        }
+      } else {
+        if (visual.cubeStandInGroup) {
+          visual.root.remove(visual.cubeStandInGroup)
+          disposeCubeStandIn(visual.cubeStandInGroup)
+          visual.cubeStandInGroup = undefined
+        }
+        bodyObj.visible = true
+        if (bodyObj.parent !== visual.root) visual.root.add(bodyObj)
+      }
+      if (visual.entity.heldBy) {
+        visual.root.visible = !(active && byId.has(visual.entity.heldBy.entityId))
+      }
+    }
   }
 
   /* ------------------------- 3D scans (splats) -------------------------- */
@@ -652,19 +734,29 @@ export class SceneManager {
     visual.customAnim?.dispose()
     visual.customAnim = undefined
     unregisterCustomAnims(visual.entity.id)
+    if (visual.cubeStandInGroup) {
+      visual.root.remove(visual.cubeStandInGroup)
+      disposeCubeStandIn(visual.cubeStandInGroup)
+      visual.cubeStandInGroup = undefined
+    }
+    const disposeTree = (obj: THREE.Object3D): void => {
+      disposeCustomStyle(obj)
+      obj.traverse((o) => {
+        if (o instanceof THREE.Mesh || o instanceof THREE.Line) {
+          o.geometry.dispose()
+          const mats = Array.isArray(o.material) ? o.material : [o.material]
+          for (const m of mats) m.dispose()
+        }
+        if (o instanceof THREE.Sprite) {
+          o.material.map?.dispose()
+          o.material.dispose()
+        }
+      })
+    }
     this.scene.remove(visual.root)
-    disposeCustomStyle(visual.root)
-    visual.root.traverse((o) => {
-      if (o instanceof THREE.Mesh || o instanceof THREE.Line) {
-        o.geometry.dispose()
-        const mats = Array.isArray(o.material) ? o.material : [o.material]
-        for (const m of mats) m.dispose()
-      }
-      if (o instanceof THREE.Sprite) {
-        o.material.map?.dispose()
-        o.material.dispose()
-      }
-    })
+    disposeTree(visual.root)
+    if (visual.built.group.parent !== visual.root) disposeTree(visual.built.group)
+    if (visual.customRoot && visual.customRoot.parent !== visual.root) disposeTree(visual.customRoot)
   }
 
   private sunDir = new THREE.Vector3(0, 1, 0)
@@ -754,6 +846,12 @@ export class SceneManager {
         if (this.disposed || !this.visuals.has(visual.entity.id)) return
         visual.root.remove(visual.built.group)
         this.requestDraw()
+        // Measure local-space bounds before attaching to visual.root (independent of entity transform/scale).
+        const localBox = new THREE.Box3().setFromObject(gltf.scene)
+        if (!localBox.isEmpty()) {
+          const sz = localBox.getSize(new THREE.Vector3())
+          visual.customLocalBounds = { w: sz.x, h: sz.y, d: sz.z }
+        }
         applyCustomStyle(gltf.scene, visual.entity)
         registerDramaGeometry(rel, gltf.scene)
         visual.root.add(gltf.scene)
@@ -767,6 +865,7 @@ export class SceneManager {
         }
         if (this.isSet(visual.entity)) this.cutaway.adopt(gltf.scene)
         this.cutaway.forget()
+        this.syncCubeStandIns()
         this.fitShadows()
       })
     } catch (e) {
@@ -1290,6 +1389,8 @@ export class SceneManager {
     root.traverse((child) => {
       const mesh = child as THREE.Mesh
       if (!mesh.isMesh) return
+      // Keep cube stand-ins' flat emissive colour untouched when selected (selection box still shows).
+      if (mesh.name === 'cube_body' || mesh.name === 'cube_facing_edge') return
       const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material]
       for (const m of mats) {
         const std = m as THREE.MeshStandardMaterial
@@ -2305,12 +2406,18 @@ export class SceneManager {
    * above the grip.
    */
   private applyHeldWeapons(): void {
+    const cubesOn = this.effectiveCubeMode()
     for (const visual of this.visuals.values()) {
       const held = visual.entity.heldBy
       if (!held) continue
       const spec = weaponSpec(visual.entity.assetId)
       const holder = this.visuals.get(held.entityId)
       if (!spec || !holder || !canHoldWeapons(holder.entity.assetId)) continue
+      if (cubesOn && holder.cubeStandInGroup) {
+        visual.root.visible = false
+        continue
+      }
+      if (!visual.entity.dramaOwner) visual.root.visible = true
       if (holder.lastGait === 'walk' || holder.lastGait === 'jog' || holder.lastGait === 'run') {
         steadyArm(holder.built.group, held.hand, holder.lastOverrides)
         if (spec.support) steadyArm(holder.built.group, held.hand === 'L' ? 'R' : 'L', holder.lastOverrides)

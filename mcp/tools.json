@@ -2205,6 +2205,10 @@
         "allowFallback": {
           "type": "boolean",
           "description": "Allow exporting even if custom cast characters/props are missing (default false: refuse instead of silently falling back to grey placeholders)."
+        },
+        "cubeStandIns": {
+          "type": "boolean",
+          "description": "Render cast as flat-coloured body-sized boxes with a pale top-front facing edge and write cube_map.json + Reference Key (defaults to scene.cubeStandIns)."
         }
       },
       "additionalProperties": false
@@ -2238,6 +2242,10 @@
         "allowFallback": {
           "type": "boolean",
           "description": "Allow exporting even if custom cast characters/props are missing (default false)."
+        },
+        "cubeStandIns": {
+          "type": "boolean",
+          "description": "Render cast as flat-coloured cube stand-ins and write a sibling _cube_map.json (defaults to scene.cubeStandIns)."
         }
       },
       "additionalProperties": false
@@ -2282,8 +2290,58 @@
         "allowFallback": {
           "type": "boolean",
           "description": "Allow exporting even if custom cast characters/props are missing (default false)."
+        },
+        "cubeStandIns": {
+          "type": "boolean",
+          "description": "Render cast as flat-coloured cube stand-ins and write a sibling _cube_map.json (defaults to scene.cubeStandIns)."
         }
       },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "set_cube_standins",
+    "title": "Toggle Cube Stand-Ins mode",
+    "description": "Switch the active scene between normal character visuals and Cube Stand-Ins mode (flat-coloured boxes sized to each character on the same marks, with a pale top-front facing edge, writing cube_map.json and a colour-to-character Reference Key on export). Optionally opt custom/animal entities in or out or assign explicit cube colours.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "true enables Cube Stand-Ins mode on the active scene; false restores normal cast visuals."
+        },
+        "includeEntityIds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Optional non-person entity ids (e.g. a custom bird/animal prop) to include as coloured cubes."
+        },
+        "excludeEntityIds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Optional entity ids to exclude from cube replacement."
+        },
+        "colors": {
+          "type": "object",
+          "description": "Optional map of entityId -> palette colour name (blue/orange/violet/red/turquoise/lime/pink/yellow/...) or #RRGGBB hex (null resets to auto palette).",
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "required": [
+        "enabled"
+      ],
       "additionalProperties": false
     }
   },

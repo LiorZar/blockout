@@ -40,6 +40,7 @@ import {
   type ExportResolution
 } from '../export/exporter'
 import { BUILTIN_PROFILES } from '@engine/profiles'
+import { buildCubeMap, resolveCubeColor } from '@engine/cube-standins'
 import { generatePrompt } from '@engine/prompt'
 import { profileWarnings } from '@engine/profile-limits'
 import { OPEN_ROAD, onRoad, roadLength } from '@engine/road-kit' // fork (street-kit)
@@ -215,6 +216,8 @@ function entitySummary(e: Entity, take: Take | undefined, at?: V3): unknown {
     noShadow: e.noShadow === true || undefined,
     glow: typeof e.glow === 'number' ? e.glow : undefined,
     additive: e.additive === true || undefined,
+    cubeStandIn: typeof e.cubeStandIn === 'boolean' ? e.cubeStandIn : undefined,
+    cubeColor: typeof e.cubeColor === 'string' ? e.cubeColor : undefined,
     anim: typeof e.params?.anim === 'string' && e.params.anim ? e.params.anim : undefined,
     embeddedClips: embedded.length > 0 ? embedded : undefined,
     attachedTo: e.attachedTo,
@@ -562,6 +565,9 @@ function summary(): unknown {
           name: scene.name,
           lighting: scene.environment.lighting,
           environment: environmentSummary(scene),
+          ...(scene.cubeStandIns
+            ? { cubeStandIns: true, cubeMap: getSceneManager()?.cubeMap?.() ?? buildCubeMap(scene) }
+            : {}),
           entities: scene.entities.map((e) => entitySummary(e, take, heldAt.get(e.id))),
           fights: (scene.fights ?? []).map((f) => ({ id: f.id, name: f.name, fighterIds: f.fighterIds, beats: f.beats.length })),
           // Fork (natural-motion): staged dramas.
@@ -2124,12 +2130,27 @@ async function execute(action: string, params: Params): Promise<unknown> {
       const scene = s.scene()
       const shot = s.shot()
       const allowFallback = bool(params, 'allowFallback') === true
-      const res = await exportShot({ profileId, passes, labels, resolution, ...(allowFallback ? { allowFallback: true } : {}) })
+      const cubeStandIns = bool(params, 'cubeStandIns')
+      const res = await exportShot({
+        profileId,
+        passes,
+        labels,
+        resolution,
+        ...(allowFallback ? { allowFallback: true } : {}),
+        ...(cubeStandIns !== undefined ? { cubeStandIns } : {})
+      })
       if (!res.ok || !res.packagePath) throw new Error(res.error ?? 'export_shot failed.')
+      const useCubes = cubeStandIns ?? Boolean(scene?.cubeStandIns)
+      const promptOpts = useCubes
+        ? { cubeStandIns: true, cubeMap: scene ? (getSceneManager()?.cubeMap?.() ?? buildCubeMap(scene)) : [] }
+        : cubeStandIns === false
+          ? { cubeStandIns: false }
+          : undefined
       return {
         packagePath: res.packagePath,
         relativePath: projectRelative(res.packagePath),
-        prompt: scene && shot ? await offThread(() => generatePrompt(scene, shot, profile)) : '', // fork (fight-speed): its fights' solves off the main thread
+        ...(res.cubeMapPath ? { cubeMapPath: res.cubeMapPath } : {}),
+        prompt: scene && shot ? await offThread(() => generatePrompt(scene, shot, profile, promptOpts)) : '', // fork (fight-speed): its fights' solves off the main thread
         // Fork: limits the shot breaks for this model (empty when it fits).
         warnings: shot ? profileWarnings(profile, shot) : []
       }
@@ -2141,11 +2162,15 @@ async function execute(action: string, params: Params): Promise<unknown> {
       const profileId = exportProfileId(params, 'export_frame')
       const resolution = exportResolution(params, 'export_frame')
       const allowFallback = bool(params, 'allowFallback') === true
-      const res = allowFallback
-        ? await exportStillAtPlayhead(profileId, resolution, bool(params, 'labels') ?? false, true)
-        : await exportStillAtPlayhead(profileId, resolution, bool(params, 'labels') ?? false)
+      const cubeStandIns = bool(params, 'cubeStandIns')
+      const res =
+        cubeStandIns !== undefined
+          ? await exportStillAtPlayhead(profileId, resolution, bool(params, 'labels') ?? false, allowFallback, cubeStandIns)
+          : allowFallback
+            ? await exportStillAtPlayhead(profileId, resolution, bool(params, 'labels') ?? false, true)
+            : await exportStillAtPlayhead(profileId, resolution, bool(params, 'labels') ?? false)
       if (!res.ok || !res.packagePath) throw new Error(res.error ?? 'export_frame failed.')
-      return { path: res.packagePath }
+      return { path: res.packagePath, ...(res.cubeMapPath ? { cubeMapPath: res.cubeMapPath } : {}) }
     }
 
     case 'export_contact_sheet': {
@@ -2163,9 +2188,74 @@ async function execute(action: string, params: Params): Promise<unknown> {
       const profileId = exportProfileId(params, 'export_scene_animatic')
       const resolution = exportResolution(params, 'export_scene_animatic')
       const allowFallback = bool(params, 'allowFallback') === true
-      const res = allowFallback ? await exportAnimatic(profileId, resolution, true) : await exportAnimatic(profileId, resolution)
+      const cubeStandIns = bool(params, 'cubeStandIns')
+      const res =
+        cubeStandIns !== undefined
+          ? await exportAnimatic(profileId, resolution, allowFallback, cubeStandIns)
+          : allowFallback
+            ? await exportAnimatic(profileId, resolution, true)
+            : await exportAnimatic(profileId, resolution)
       if (!res.ok || !res.packagePath) throw new Error(res.error ?? 'export_scene_animatic failed.')
-      return { path: res.packagePath }
+      return { path: res.packagePath, ...(res.cubeMapPath ? { cubeMapPath: res.cubeMapPath } : {}) }
+    }
+
+    // Fork (cube-standins): toggle flat-coloured body-sized boxes + optional per-entity opt-in/out & colours.
+    case 'set_cube_standins': {
+      requireDoc()
+      const enabled = bool(params, 'enabled')
+      if (enabled === undefined) throw new Error('set_cube_standins: enabled (boolean) is required.')
+      const scene0 = s.scene()
+      if (!scene0) throw new Error('set_cube_standins: no active scene.')
+      const includeIds = params.includeEntityIds !== undefined ? strList(params, 'includeEntityIds') : []
+      const excludeIds = params.excludeEntityIds !== undefined ? strList(params, 'excludeEntityIds') : []
+      const colorPatches: [string, string | null][] = []
+      if (params.colors !== undefined) {
+        if (typeof params.colors !== 'object' || params.colors === null || Array.isArray(params.colors)) {
+          throw new Error('set_cube_standins: colors must be an object mapping entityId -> colour name or #RRGGBB hex (or null).')
+        }
+        for (const [id, raw] of Object.entries(params.colors as Record<string, unknown>)) {
+          if (!scene0.entities.some((e) => e.id === id)) {
+            throw new Error(`set_cube_standins: unknown entityId "${id}" in colors.`)
+          }
+          if (raw === null) {
+            colorPatches.push([id, null])
+          } else if (typeof raw === 'string') {
+            const resolved = resolveCubeColor(raw)
+            if (!resolved) {
+              throw new Error(`set_cube_standins: invalid colour "${raw}" for "${id}" — use a palette colour name or #RRGGBB hex.`)
+            }
+            colorPatches.push([id, resolved.hex])
+          } else {
+            throw new Error(`set_cube_standins: colour for "${id}" must be a string or null.`)
+          }
+        }
+      }
+      for (const id of [...includeIds, ...excludeIds]) {
+        if (!scene0.entities.some((e) => e.id === id)) {
+          throw new Error(`set_cube_standins: unknown entityId "${id}".`)
+        }
+      }
+      mutateActive('agent: set cube stand-ins', (scene) => {
+        if (enabled) scene.cubeStandIns = true
+        else delete scene.cubeStandIns
+        for (const id of includeIds) {
+          const ent = scene.entities.find((e) => e.id === id)
+          if (ent) ent.cubeStandIn = true
+        }
+        for (const id of excludeIds) {
+          const ent = scene.entities.find((e) => e.id === id)
+          if (ent) ent.cubeStandIn = false
+        }
+        for (const [id, hex] of colorPatches) {
+          const ent = scene.entities.find((e) => e.id === id)
+          if (!ent) continue
+          if (hex === null) delete ent.cubeColor
+          else ent.cubeColor = hex
+        }
+      })
+      const afterScene = useStore.getState().scene()!
+      const map = getSceneManager()?.cubeMap?.() ?? buildCubeMap(afterScene)
+      return { enabled: Boolean(afterScene.cubeStandIns), map }
     }
 
     // Fork (project-cast): bundle custom characters & held props inside <Project>.blockout/cast/.
