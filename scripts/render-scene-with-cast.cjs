@@ -94,13 +94,19 @@ async function rpc(port, token, action, params = {}) {
 
 function buildConfigDir(workDir, mocapSrc, castDir, castManifestPath) {
   const configDir = path.join(workDir, 'config')
+  fs.mkdirSync(configDir, { recursive: true })
+  if (!mocapSrc && !castDir) {
+    return { configDir, manifest: { characters: [], clips: [], props: [] }, hasGlobalLibrary: false }
+  }
   const mixDir = path.join(configDir, 'mixamo')
   const charsDir = path.join(mixDir, 'characters')
   const propsDir = path.join(mixDir, 'props')
   fs.mkdirSync(charsDir, { recursive: true })
   fs.mkdirSync(propsDir, { recursive: true })
 
-  const baseManifest = JSON.parse(fs.readFileSync(path.join(mocapSrc, 'manifest.json'), 'utf8'))
+  const baseManifest = mocapSrc
+    ? JSON.parse(fs.readFileSync(path.join(mocapSrc, 'manifest.json'), 'utf8'))
+    : { characters: [], clips: [], props: [] }
   const manifest = {
     ...baseManifest,
     characters: [...(baseManifest.characters || [])],
@@ -108,23 +114,25 @@ function buildConfigDir(workDir, mocapSrc, castDir, castManifestPath) {
     props: [...(baseManifest.props || [])]
   }
 
-  for (const c of manifest.characters) {
-    const src = path.join(mocapSrc, c.file)
-    const dst = path.join(mixDir, c.file)
-    if (fs.existsSync(src) && !fs.existsSync(dst)) {
-      fs.mkdirSync(path.dirname(dst), { recursive: true })
-      linkOrCopyFile(src, dst)
+  if (mocapSrc) {
+    for (const c of manifest.characters) {
+      const src = path.join(mocapSrc, c.file)
+      const dst = path.join(mixDir, c.file)
+      if (fs.existsSync(src) && !fs.existsSync(dst)) {
+        fs.mkdirSync(path.dirname(dst), { recursive: true })
+        linkOrCopyFile(src, dst)
+      }
     }
-  }
-  const srcClips = path.join(mocapSrc, 'clips')
-  if (fs.existsSync(srcClips)) linkDir(srcClips, path.join(mixDir, 'clips'))
+    const srcClips = path.join(mocapSrc, 'clips')
+    if (fs.existsSync(srcClips)) linkDir(srcClips, path.join(mixDir, 'clips'))
 
-  for (const p of manifest.props) {
-    const src = path.join(mocapSrc, p.file)
-    const dst = path.join(mixDir, p.file)
-    if (fs.existsSync(src) && !fs.existsSync(dst)) {
-      fs.mkdirSync(path.dirname(dst), { recursive: true })
-      linkOrCopyFile(src, dst)
+    for (const p of manifest.props) {
+      const src = path.join(mocapSrc, p.file)
+      const dst = path.join(mixDir, p.file)
+      if (fs.existsSync(src) && !fs.existsSync(dst)) {
+        fs.mkdirSync(path.dirname(dst), { recursive: true })
+        linkOrCopyFile(src, dst)
+      }
     }
   }
 
@@ -151,7 +159,7 @@ function buildConfigDir(workDir, mocapSrc, castDir, castManifestPath) {
   }
 
   fs.writeFileSync(path.join(mixDir, 'manifest.json'), JSON.stringify(manifest, null, 2))
-  return { configDir, manifest }
+  return { configDir, manifest, hasGlobalLibrary: Boolean(mocapSrc) }
 }
 
 function stageProjectCopy(workDir, projectDir) {
@@ -204,21 +212,22 @@ async function selectAndVerifySceneShot(disc, page, projectDoc, listedPeople, li
 async function main() {
   const args = parseArgs(process.argv.slice(2))
   const projectDir = path.resolve(args.project || '')
-  const mocapSrc = path.resolve(args['mocap-src'] || '')
+  const mocapSrc = args['mocap-src'] ? path.resolve(args['mocap-src']) : ''
   const castDir = args['cast-dir'] ? path.resolve(args['cast-dir']) : ''
   const outDir = path.resolve(args.out || '')
   const castManifestPath = path.resolve(args.manifest || path.join(__dirname, 'cast-manifest.json'))
   const resolution = args.resolution || '720p'
   const profileId = args.profile || 'minimax-h3-max'
   const labels = args.labels || 'off'
+  const cubeStandIns = args['cube-standins'] === 'true'
   const shotsArg = (args.shots || '').split(',').map((s) => s.trim()).filter(Boolean)
   const videosArg = (args.videos || '').split(',').map((s) => s.trim()).filter(Boolean)
 
   if (!projectDir || !fs.existsSync(path.join(projectDir, 'project.json'))) {
     throw new Error(`Missing --project directory with project.json: ${projectDir}`)
   }
-  if (!mocapSrc || !fs.existsSync(path.join(mocapSrc, 'manifest.json'))) {
-    throw new Error(`Missing --mocap-src directory with manifest.json: ${mocapSrc}`)
+  if (mocapSrc && !fs.existsSync(path.join(mocapSrc, 'manifest.json'))) {
+    throw new Error(`Missing --mocap-src manifest.json: ${mocapSrc}`)
   }
   if (!outDir) throw new Error('Missing --out directory')
   if (shotsArg.length === 0 && videosArg.length === 0) {
@@ -229,7 +238,7 @@ async function main() {
   const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'blockout-scene-render-'))
   let app
   try {
-    const { configDir, manifest } = buildConfigDir(workDir, mocapSrc, castDir, castManifestPath)
+    const { configDir, manifest, hasGlobalLibrary } = buildConfigDir(workDir, mocapSrc, castDir, castManifestPath)
     stageProjectCopy(workDir, projectDir)
     const port = await freePort()
 
@@ -271,11 +280,13 @@ async function main() {
     await waitFor(() => fs.existsSync(discoveryFile), 60_000, 'control.json discovery file')
     const disc = JSON.parse(fs.readFileSync(discoveryFile, 'utf8'))
 
-    await waitFor(
-      () => mocapLogs.some((l) => /\[mocap\] library: \d+ characters, \d+ clips, \d+ sampled/.test(l)),
-      300_000,
-      'mocap library load'
-    )
+    if (hasGlobalLibrary) {
+      await waitFor(
+        () => mocapLogs.some((l) => /\[mocap\] library: \d+ characters, \d+ clips, \d+ sampled/.test(l)),
+        300_000,
+        'mocap library load'
+      )
+    }
 
     // Wait for document to finish loading into store and for both global Mixamo + project-bundled cast to settle.
     const initState = await waitFor(async () => {
@@ -311,11 +322,18 @@ async function main() {
       const setT = await rpc(disc.port, disc.token, 'set_time', { t })
       if (!setT.ok) throw new Error(`set_time ${t}: ${setT.error}`)
 
-      const exp = await rpc(disc.port, disc.token, 'export_frame', { resolution, labels: labels === 'on' })
+      const exp = await rpc(disc.port, disc.token, 'export_frame', {
+        resolution,
+        labels: labels === 'on',
+        ...(cubeStandIns ? { cubeStandIns: true } : {})
+      })
       if (!exp.ok || !exp.data?.path) throw new Error(`export_frame ${sceneId}:${shotId}@${t}: ${exp.error}`)
 
       const outName = `${String(idx + 1).padStart(2, '0')}-${sceneId}-${shotId}-t${t.toFixed(2).replace('.', '_')}.png`
       fs.copyFileSync(exp.data.path, path.join(outDir, outName))
+      if (exp.data.cubeMapPath && fs.existsSync(exp.data.cubeMapPath)) {
+        fs.copyFileSync(exp.data.cubeMapPath, path.join(outDir, outName.replace(/\.png$/i, '_cube_map.json')))
+      }
       const rec = {
         file: outName,
         sceneId,
@@ -334,10 +352,16 @@ async function main() {
       const outName = parts[2] || `${String(idx + 1).padStart(2, '0')}-${sceneId}-${shotId}.mp4`
       const check = await selectAndVerifySceneShot(disc, page, projectDoc, listedPeople, listedWeapons, sceneId, shotId)
 
-      console.log(`[render] exporting video ${sceneId}:${shotId} -> ${outName} (${resolution}, profile=${profileId}, labels=${labels})`)
+      console.log(`[render] exporting video ${sceneId}:${shotId} -> ${outName} (${resolution}, profile=${profileId}, labels=${labels}${cubeStandIns ? ', cubes=on' : ''})`)
       const exp = await page.evaluate(
         async (opts) => window.__blockout.exportShot(opts),
-        { profileId, passes: { clean: true, depth: false, normal: false }, labels, resolution }
+        {
+          profileId,
+          passes: { clean: true, depth: false, normal: false },
+          labels,
+          resolution,
+          ...(cubeStandIns ? { cubeStandIns: true } : {})
+        }
       )
       if (!exp || !exp.ok || !exp.packagePath) {
         throw new Error(`exportShot ${sceneId}:${shotId} failed: ${exp?.error || 'unknown error'}`)
@@ -348,6 +372,10 @@ async function main() {
       if (!refMp4) throw new Error(`No *_reference.mp4 found in ${exp.packagePath} (found: ${files.join(', ')})`)
       const dstPath = path.join(outDir, outName)
       fs.copyFileSync(path.join(exp.packagePath, refMp4), dstPath)
+      const cmFile = path.join(exp.packagePath, 'cube_map.json')
+      if (fs.existsSync(cmFile)) {
+        fs.copyFileSync(cmFile, dstPath.replace(/\.mp4$/i, '_cube_map.json'))
+      }
       const bytes = fs.statSync(dstPath).size
       const rec = {
         file: outName,

@@ -22,9 +22,16 @@ import type { RenderPass } from '../viewport/SceneManager'
 import { applyViewLook } from '../viewport/look'
 import { buildComfyWorkflow } from './comfy'
 import { exportStamp } from './stamp'
-import { formatMissingCastError, missingCast } from '@engine/cast'
+import { formatMissingCastError, missingCast, type MissingCastItem } from '@engine/cast'
 import { mocapReady } from '../mocap/library'
 import { offThread } from '../fight-offthread'
+
+/** Missing cast items that should block export (cube stand-ins only block on broken bundled cast/*.fbx clips). */
+export function blockingMissingCast(scene: Scene, doc: ProjectDoc | undefined, useCubes: boolean): MissingCastItem[] {
+  const items = missingCast(scene, doc)
+  if (!useCubes) return items
+  return items.filter((m) => m.kind === 'clip' && Boolean(m.expectedFile))
+}
 
 /** 'auto' = the profile's native size; 480p/720p/1080p pin the SHORT edge. */
 export type ExportResolution = 'auto' | '480p' | '720p' | '1080p'
@@ -334,7 +341,7 @@ async function exportShotInternal(opts: ExportOptions, keepLock: boolean): Promi
   }
   const useCubes = opts.cubeStandIns ?? Boolean(scene.cubeStandIns)
   if (!opts.allowFallback) {
-    const missing = missingCast(scene, doc).filter((m) => !useCubes || m.kind === 'clip')
+    const missing = blockingMissingCast(scene, doc, useCubes)
     if (missing.length > 0) {
       const error = formatMissingCastError(missing)
       s.setExportProgress({ running: keepLock, error })
@@ -524,7 +531,7 @@ export async function exportStillAtPlayhead(
   }
   const useCubes = cubeStandIns ?? Boolean(scene.cubeStandIns)
   if (!allowFallback) {
-    const missing = missingCast(scene, doc ?? undefined).filter((m) => !useCubes || m.kind === 'clip')
+    const missing = blockingMissingCast(scene, doc ?? undefined, useCubes)
     if (missing.length > 0) {
       const error = formatMissingCastError(missing)
       s.setExportProgress({ error })
@@ -578,7 +585,7 @@ export async function exportAnimatic(
   if (!scene || !folder) return { ok: false, error: 'No scene.' }
   const useCubes = cubeStandIns ?? Boolean(scene.cubeStandIns)
   if (!allowFallback) {
-    const missing = missingCast(scene, doc ?? undefined).filter((m) => !useCubes || m.kind === 'clip')
+    const missing = blockingMissingCast(scene, doc ?? undefined, useCubes)
     if (missing.length > 0) {
       const error = formatMissingCastError(missing)
       s.setExportProgress({ error })
@@ -680,7 +687,7 @@ export async function exportAnimatic(
 }
 
 /** Contact sheet: first frame of every shot in a grid PNG. */
-export async function exportContactSheet(allowFallback = false): Promise<ExportResult> {
+export async function exportContactSheet(allowFallback = false, cubeStandIns?: boolean): Promise<ExportResult> {
   await mocapReady() // fork: mocap bots and project-bundled cast render as themselves, never as placeholders
   const s = useStore.getState()
   const doc = s.doc
@@ -688,8 +695,9 @@ export async function exportContactSheet(allowFallback = false): Promise<ExportR
   const folder = s.projectFolder
   const manager = getSceneManager()
   if (!scene || !folder || !manager) return { ok: false, error: 'No scene.' }
+  const useCubes = cubeStandIns ?? Boolean(scene.cubeStandIns)
   if (!allowFallback) {
-    const missing = missingCast(scene, doc ?? undefined)
+    const missing = blockingMissingCast(scene, doc ?? undefined, useCubes)
     if (missing.length > 0) {
       const error = formatMissingCastError(missing)
       s.setExportProgress({ error })

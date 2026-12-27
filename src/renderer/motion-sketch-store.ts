@@ -18,6 +18,7 @@ import { shotIn } from '@engine/shots'
 import type { Scene, Shot } from '@engine/types'
 import type { DramaStoreApi } from './drama-store'
 import { arrivalHeading, placementWarning } from './collision-set'
+import { customAnimList } from './viewport/custom-anim'
 
 function activeSceneAndShot(api: DramaStoreApi, shotId: string | null | undefined): { scene: Scene; shot: Shot } {
   const scene = api.scene()
@@ -43,7 +44,20 @@ export function applyMotionSketchIn(
   opts?: ApplyMotionSketchOptions
 ): ApplyMotionSketchResult {
   const { scene, shot } = activeSceneAndShot(api, shotId)
-  const { scene: next, result } = applyMotionSketch(scene, shot.id, input, opts)
+  let entityClips = opts?.entityClips
+  if (!entityClips) {
+    const map = new Map<string, ReadonlySet<string>>()
+    for (const e of scene.entities) {
+      if (!e.assetId.startsWith('custom.')) continue
+      const names = customAnimList(e.id).map((c) => c.name)
+      if (names.length > 0) map.set(e.id, new Set(names))
+    }
+    if (map.size > 0) entityClips = map
+  }
+  const { scene: next, result } = applyMotionSketch(scene, shot.id, input, {
+    ...opts,
+    ...(entityClips ? { entityClips } : {})
+  })
 
   // Report set-collision placement warnings for modified actor track endpoints; nothing moves.
   const parsed = typeof input === 'string' ? JSON.parse(input) : input

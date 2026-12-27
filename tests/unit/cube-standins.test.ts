@@ -11,8 +11,9 @@ import {
 } from '@engine/cube-standins'
 import { getProfile } from '@engine/profiles'
 import { generatePrompt } from '@engine/prompt'
-import { createEntity, createProject, parseProject, serializeProject } from '@engine/schema'
+import { createActorMark, createEntity, createProject, parseProject, serializeProject } from '@engine/schema'
 import { buildCubeStandIn, disposeCubeStandIn } from '@renderer/viewport/cube-standin'
+import { blockingMissingCast } from '@renderer/export/exporter'
 
 describe('Cube Stand-Ins mode', () => {
   it('assigns unique high-contrast colours, honours overrides, and supports non-person opt-in', () => {
@@ -122,5 +123,27 @@ describe('Cube Stand-Ins mode', () => {
     expect(parsed?.scenes[0]?.cubeStandIns).toBe(true)
     expect(parsed?.scenes[0]?.entities[0]?.cubeStandIn).toBe(true)
     expect(parsed?.scenes[0]?.entities[0]?.cubeColor).toBe('#FF7000')
+  })
+
+  it('allows cube stand-in exports without global Mixamo clips while still flagging broken bundled cast clips', () => {
+    const doc = createProject('Cube Guard')
+    const sc = doc.scenes[0]!
+    const agatha = createEntity('person.mocap.missing_agatha', 'Agatha', { x: 0, y: 0, z: 0 })
+    sc.entities.push(agatha)
+    const m0 = createActorMark({ x: 0, y: 0, z: 0 }, 0, 'stand')
+    m0.clip = { id: 'walkFemale', at: 0 }
+    const m1 = createActorMark({ x: 1, y: 0, z: 0 }, 1, 'stand')
+    m1.clip = { id: 'bundled_custom_take', at: 0 }
+    sc.blocking[0]!.tracks.push({ entityId: agatha.id, marks: [m0, m1] })
+
+    // Without doc.cast.clips entry: normal export blocks, cube export ignores missing character + stock/unbundled clips.
+    expect(blockingMissingCast(sc, doc, false).length).toBeGreaterThan(0)
+    expect(blockingMissingCast(sc, doc, true)).toEqual([])
+
+    // With explicit doc.cast.clips entry whose clip isn't loaded: cube export still flags the broken bundled clip.
+    doc.cast = {
+      clips: [{ key: 'bundled_custom_take', file: 'cast/bundled_custom_take.fbx', fps: 24 }]
+    }
+    expect(blockingMissingCast(sc, doc, true).map((m) => m.assetId)).toEqual(['bundled_custom_take'])
   })
 })
