@@ -206,7 +206,10 @@ def main() -> None:
     ap.add_argument("--max-faces", type=int, default=35000)
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--force", action="store_true")
+    ap.add_argument("--cuda-only", action="store_true", help="Skip CPU turntable and Playwright on T4 (do them on M6)")
+    ap.add_argument("--views-dir", default=str(VIEWS_DIR))
     args = ap.parse_args()
+    views_dir = Path(args.views_dir)
 
     WORK.mkdir(parents=True, exist_ok=True)
     OUT.mkdir(parents=True, exist_ok=True)
@@ -230,8 +233,9 @@ def main() -> None:
     py = str(venv / "bin/python")
     env["PATH"] = f"{venv}/bin:" + env.get("PATH", "")
 
-    gen_script = BLOCKOUT / "scripts/cast/leaf/gen_leaf_lowram.py"
-    shape_glb = WORK / "leaf_shape.glb"
+    paint_script = BLOCKOUT / "scripts/cast/agatha/paint_child_lowram.py"
+    shape_glb = WORK / "agatha_shape.glb"
+    front_cutout = WORK / "views_cutout/front.png"
     delighted_png = WORK / "front_delighted.png"
     textured_glb = WORK / "leaf_textured.glb"
     rigged_fbx = WORK / "leaf_mia.fbx"
@@ -244,8 +248,8 @@ def main() -> None:
         if args.force or not shape_glb.exists():
             wait_for_gpu_headroom()
             run(
-                f"{py} {gen_script} --step shape --hy3d-dir {hy3d} "
-                f"--views-dir {VIEWS_DIR} --out-dir {WORK} "
+                f"{py} {paint_script} --step shape --hy3d-dir {hy3d} "
+                f"--views-dir {views_dir} --out-dir {WORK} "
                 f"--steps {args.steps} --octree {args.octree} --max-faces {args.max_faces} --seed {args.seed}",
                 env=env,
             )
@@ -253,23 +257,27 @@ def main() -> None:
         if args.force or not delighted_png.exists():
             wait_for_gpu_headroom()
             run(
-                f"{py} {gen_script} --step delight --hy3d-dir {hy3d} --out-dir {WORK}",
+                f"{py} {paint_script} --step delight --hy3d-dir {hy3d} "
+                f"--front-cutout {front_cutout} --delighted-out {delighted_png}",
                 env=env,
             )
 
         if args.force or not textured_glb.exists():
             wait_for_gpu_headroom()
             run(
-                f"{py} {gen_script} --step paint --hy3d-dir {hy3d} --out-dir {WORK}",
+                f"{py} {paint_script} --step paint --hy3d-dir {hy3d} "
+                f"--front-cutout {front_cutout} --delighted-out {delighted_png} "
+                f"--shape-glb {shape_glb} --out-glb {textured_glb}",
                 env=env,
             )
 
-        # Render 4-view turntable preview of raw textured mesh
-        run(
-            f"{py} {BLOCKOUT / 'scripts/render_turntable.py'} "
-            f"--glb {textured_glb} --out-dir {OUT / 'preview'}",
-            env=env,
-        )
+        # Render 4-view turntable preview of raw textured mesh (skipped in --cuda-only)
+        if not args.cuda_only:
+            run(
+                f"{py} {BLOCKOUT / 'scripts/render_turntable.py'} "
+                f"--glb {textured_glb} --out-dir {OUT / 'preview'}",
+                env=env,
+            )
         shutil.copy2(textured_glb, OUT / "leaf_textured.glb")
         shutil.copy2(delighted_png, OUT / "front_delighted.png")
         log("=== STAGE 1 COMPLETE ===")
@@ -292,6 +300,12 @@ def main() -> None:
             f"--rigged {rigged_fbx} --textured {textured_glb} --out {mixamo_glb} --height {args.height}",
             env=env,
         )
+
+        if args.cuda_only:
+            shutil.rmtree("/tmp/leaf3d-uv-cache", ignore_errors=True)
+            run(f"ls -lh {OUT}", env=env)
+            log("=== STAGE 2 (CUDA-ONLY) COMPLETE ===")
+            return
 
         # Build Blockout if out/main/index.js is missing
         if not (BLOCKOUT / "out/main/index.js").exists():

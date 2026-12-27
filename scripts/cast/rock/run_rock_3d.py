@@ -96,7 +96,10 @@ def main() -> None:
     ap.add_argument("--max-faces", type=int, default=35000)
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--skip-shape", action="store_true")
+    ap.add_argument("--cuda-only", action="store_true", help="Skip CPU Cycles turntable/studio renders on T4 (do them on M6)")
+    ap.add_argument("--views-dir", default=str(VIEWS))
     args = ap.parse_args()
+    views_dir = Path(args.views_dir)
 
     WORK.mkdir(parents=True, exist_ok=True)
     OUT.mkdir(parents=True, exist_ok=True)
@@ -215,7 +218,7 @@ def main() -> None:
     # 4. Hunyuan3D-2 & custom extensions
     if not HY3D.exists():
         run(f"git clone --depth 1 https://github.com/Tencent-Hunyuan/Hunyuan3D-2.git {HY3D}", env=env)
-    if run(f"{py} -c 'import custom_rasterizer'", env=env, check=False) != 0:
+    if run(f"{py} -c 'import torch, custom_rasterizer'", env=env, check=False) != 0:
         run(
             f"{py} -m pip install --no-cache-dir --no-build-isolation .",
             env=env,
@@ -245,51 +248,15 @@ def main() -> None:
                 env=env,
             )
         else:
-            # Low-RAM T4 path: run shape-only first (exits & releases all RAM), then delight, then paint!
+            # Low-RAM T4 path: run shape-only first via paint_child_lowram.py (exits & releases all RAM), then delight, then paint!
             if not shape_glb.exists():
                 wait_for_free_gpu()
-                shape_code = f"""
-import gc, sys, time
-from pathlib import Path
-import torch
-from PIL import Image
-sys.path.insert(0, r'{HY3D}')
-sys.path.insert(0, r'{BLOCKOUT / "scripts"}')
-from gen_agatha_3d import prep_view
-from hy3dgen.rembg import BackgroundRemover
-from hy3dgen.shapegen import DegenerateFaceRemover, FaceReducer, FloaterRemover, Hunyuan3DDiTFlowMatchingPipeline
-
-views_dir = Path(r'{VIEWS}')
-out_dir = Path(r'{WORK}')
-cutout_dir = out_dir / 'views_cutout'
-need = [k for k in ('front', 'left', 'right', 'back') if not (cutout_dir / f'{{k}}.png').exists()]
-if need:
-    rembg = BackgroundRemover()
-    for k in need:
-        print('[shape] rembg', k, flush=True)
-        prep_view(rembg, views_dir / f'{{k}}.png', cutout_dir / f'{{k}}.png')
-    del rembg; gc.collect(); torch.cuda.empty_cache()
-
-views = {{k: Image.open(cutout_dir / f'{{k}}.png').convert('RGBA') for k in ('front', 'left', 'right', 'back')}}
-t0 = time.time()
-pipe = Hunyuan3DDiTFlowMatchingPipeline.from_pretrained(
-    'tencent/Hunyuan3D-2mv', subfolder='hunyuan3d-dit-v2-mv', variant='fp16', use_safetensors=True
-)
-mesh = pipe(
-    image=views, num_inference_steps={args.steps}, octree_resolution={args.octree},
-    num_chunks=20000, generator=torch.manual_seed({args.seed}), output_type='trimesh'
-)[0]
-print(f'[shape] raw: {{len(mesh.vertices)}}v {{len(mesh.faces)}}f ({{time.time()-t0:.1f}}s)', flush=True)
-mesh.export(str(out_dir / 'agatha_raw.glb'))
-mesh = FloaterRemover()(mesh)
-mesh = DegenerateFaceRemover()(mesh)
-mesh = FaceReducer()(mesh, max_facenum={args.max_faces})
-print(f'[shape] cleaned: {{len(mesh.vertices)}}v {{len(mesh.faces)}}f', flush=True)
-mesh.export(str(out_dir / 'agatha_shape.glb'))
-"""
-                shape_script = WORK / "_run_shape_only.py"
-                shape_script.write_text(shape_code, encoding="utf-8")
-                run(f"{py} {shape_script}", env=env)
+                run(
+                    f"{py} {BLOCKOUT / 'scripts/cast/agatha/paint_child_lowram.py'} "
+                    f"--step shape --hy3d-dir {HY3D} --views-dir {views_dir} --out-dir {WORK} "
+                    f"--steps {args.steps} --octree {args.octree} --max-faces {args.max_faces} --seed {args.seed}",
+                    env=env,
+                )
 
             delighted_png = WORK / "front_delighted.png"
             front_cutout = WORK / "views_cutout/front.png"
@@ -308,12 +275,13 @@ mesh.export(str(out_dir / 'agatha_shape.glb'))
                 env=env,
             )
 
-    # 7. Render 4-view turntable preview of raw textured mesh
-    run(
-        f"{py} {BLOCKOUT / 'scripts/render_turntable.py'} "
-        f"--glb {textured_glb} --out-dir {OUT / 'preview'}",
-        env=env,
-    )
+    # 7. Render 4-view turntable preview of raw textured mesh (skipped in --cuda-only)
+    if not args.cuda_only:
+        run(
+            f"{py} {BLOCKOUT / 'scripts/render_turntable.py'} "
+            f"--glb {textured_glb} --out-dir {OUT / 'preview'}",
+            env=env,
+        )
 
     # 8. Auto-rig via MIA v2 (--no-fingers, male y-bot.fbx fallback) -> rock_mia.fbx
     rigged_fbx = WORK / "rock_mia.fbx"
@@ -337,15 +305,16 @@ mesh.export(str(out_dir / 'agatha_shape.glb'))
 
     shutil.copy2(textured_glb, OUT / "rock_textured.glb")
 
-    # 10. Render Blender Cycles studio close-up & full-body checks of raw v1
-    run(
-        f"{py} {BLOCKOUT / 'scripts/cast/agatha/render_studio_checks.py'} "
-        f"--glb {mixamo_v1} --out-dir {OUT / 'studio_v1'} --prefix v1_ --samples 24",
-        env=env,
-    )
+    # 10. Render Blender Cycles studio close-up & full-body checks of raw v1 (skipped in --cuda-only)
+    if not args.cuda_only:
+        run(
+            f"{py} {BLOCKOUT / 'scripts/cast/agatha/render_studio_checks.py'} "
+            f"--glb {mixamo_v1} --out-dir {OUT / 'studio_v1'} --prefix v1_ --samples 24",
+            env=env,
+        )
 
     shutil.rmtree("/tmp/uv-cache", ignore_errors=True)
-    run(f"df -h / && ls -lh {OUT} {OUT / 'preview'} {OUT / 'studio_v1'}", env=env)
+    run(f"df -h / && ls -lh {OUT}", env=env)
     print("=== ROCK 3D STAGE 1+2 COMPLETE ===", flush=True)
 
 

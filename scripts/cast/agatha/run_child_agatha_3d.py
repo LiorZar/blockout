@@ -60,7 +60,10 @@ def main() -> None:
     ap.add_argument("--max-faces", type=int, default=35000)
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--skip-shape", action="store_true")
+    ap.add_argument("--cuda-only", action="store_true", help="Skip CPU Cycles turntable/studio renders on T4 (do them on M6)")
+    ap.add_argument("--views-dir", default=str(VIEWS))
     args = ap.parse_args()
+    views_dir = Path(args.views_dir)
 
     WORK.mkdir(parents=True, exist_ok=True)
     OUT.mkdir(parents=True, exist_ok=True)
@@ -159,7 +162,7 @@ def main() -> None:
     if not HY3D.exists():
         run(f"git clone --depth 1 https://github.com/Tencent-Hunyuan/Hunyuan3D-2.git {HY3D}", env=env)
 
-    if run(f"{py} -c 'import custom_rasterizer'", env=env, check=False) != 0:
+    if run(f"{py} -c 'import torch, custom_rasterizer'", env=env, check=False) != 0:
         run(
             f"{py} -m pip install --no-cache-dir --no-build-isolation .",
             env=env,
@@ -185,7 +188,7 @@ def main() -> None:
     if not shape_glb.exists():
         run(
             f"{py} {BLOCKOUT / 'scripts/cast/agatha/paint_child_lowram.py'} "
-            f"--step shape --hy3d-dir {HY3D} --views-dir {VIEWS} --out-dir {WORK} "
+            f"--step shape --hy3d-dir {HY3D} --views-dir {views_dir} --out-dir {WORK} "
             f"--steps {args.steps} --octree {args.octree} --max-faces {args.max_faces} --seed {args.seed}",
             env=env,
         )
@@ -203,12 +206,13 @@ def main() -> None:
             env=env,
         )
 
-    # 7. Render 4-view preview turntable of raw textured mesh
-    run(
-        f"{py} {BLOCKOUT / 'scripts/render_turntable.py'} "
-        f"--glb {textured_glb} --out-dir {OUT / 'preview'}",
-        env=env,
-    )
+    # 7. Render 4-view preview turntable of raw textured mesh (skipped in --cuda-only)
+    if not args.cuda_only:
+        run(
+            f"{py} {BLOCKOUT / 'scripts/render_turntable.py'} "
+            f"--glb {textured_glb} --out-dir {OUT / 'preview'}",
+            env=env,
+        )
 
     # 8. Rig with MIA v2 (--no-fingers) -> Mixamo FBX
     rigged_fbx = WORK / "agatha_child_mia.fbx"
@@ -228,17 +232,18 @@ def main() -> None:
         env=env,
     )
 
-    # 10. Render Blender Cycles close-up & studio views (with staff!)
-    staff_arg = f"--staff-glb {STAFF}" if STAFF.exists() else ""
-    run(
-        f"{py} {BLOCKOUT / 'scripts/cast/agatha/render_studio_checks.py'} "
-        f"--glb {mixamo_glb} --out-dir {OUT / 'studio'} --samples 24 {staff_arg}",
-        env=env,
-    )
+    # 10. Render Blender Cycles close-up & studio views (skipped in --cuda-only)
+    if not args.cuda_only:
+        staff_arg = f"--staff-glb {STAFF}" if STAFF.exists() else ""
+        run(
+            f"{py} {BLOCKOUT / 'scripts/cast/agatha/render_studio_checks.py'} "
+            f"--glb {mixamo_glb} --out-dir {OUT / 'studio'} --samples 24 {staff_arg}",
+            env=env,
+        )
 
     shutil.copy2(textured_glb, OUT / "agatha_child_textured.glb")
     shutil.rmtree("/tmp/uv-cache", ignore_errors=True)
-    run(f"ls -lh {OUT} {OUT / 'studio'}", env=env)
+    run(f"ls -lh {OUT}", env=env)
     print("=== CHILD AGATHA GPU PIPELINE COMPLETE ===", flush=True)
 
 

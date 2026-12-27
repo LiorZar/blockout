@@ -20,3 +20,5 @@ vendor/ffmpeg/macos-*/
 scripts/cast/**/_sync_tmp/
 scripts/cast/**/_leaf3d_sync/
 scripts/cast/**/__pycache__/
+scripts/cast/**/m6_stage/
+scripts/cast/**/views_stage/

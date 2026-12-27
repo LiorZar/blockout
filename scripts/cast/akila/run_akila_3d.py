@@ -86,7 +86,10 @@ def main() -> None:
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--skip-shape", action="store_true")
     ap.add_argument("--skip-gen", action="store_true")
+    ap.add_argument("--cuda-only", action="store_true", help="Skip CPU props/Cycles renders on T4 (do them on M6)")
+    ap.add_argument("--views-dir", default=str(VIEWS))
     args = ap.parse_args()
+    views_dir = Path(args.views_dir)
 
     WORK.mkdir(parents=True, exist_ok=True)
     OUT.mkdir(parents=True, exist_ok=True)
@@ -191,7 +194,7 @@ def main() -> None:
     if not HY3D.exists():
         run(f"git clone --depth 1 https://github.com/Tencent-Hunyuan/Hunyuan3D-2.git {HY3D}", env=env)
 
-    if run(f"{py} -c 'import custom_rasterizer'", env=env, check=False) != 0:
+    if run(f"{py} -c 'import torch, custom_rasterizer'", env=env, check=False) != 0:
         run(
             f"{py} -m pip install --no-cache-dir --no-build-isolation .",
             env=env,
@@ -207,11 +210,12 @@ def main() -> None:
         if rc != 0:
             run(f"git clone --depth 1 --recursive https://github.com/jasongzy/Make-It-Animatable.git {MIA}", env=env)
 
-    # 6. Build standalone held props first (CPU-only, fast)
-    run(
-        f"{py} {BLOCKOUT / 'scripts/cast/akila/build_akila_props.py'} --out-dir {OUT}",
-        env=env,
-    )
+    # 6. Build standalone held props first (CPU-only, fast; skipped in --cuda-only since already built)
+    if not args.cuda_only:
+        run(
+            f"{py} {BLOCKOUT / 'scripts/cast/akila/build_akila_props.py'} --out-dir {OUT}",
+            env=env,
+        )
 
     # 7. GPU inference (serialized on shared GPU hosts via flock to avoid VRAM OOM)
     shape_glb = WORK / "agatha_shape.glb"
@@ -242,7 +246,7 @@ def main() -> None:
             except Exception:
                 break
 
-        # 7a. Generate textured Akila 3D mesh via unmodified gen_agatha_3d.py
+        # 7a. Generate textured Akila 3D mesh (OOM-safe 3-subprocess path on 12GB-RAM T4!)
         if not (args.skip_gen and textured_glb.exists()):
             if not low_ram:
                 skip_flag = "--skip-shape" if args.skip_shape else ""
@@ -253,18 +257,13 @@ def main() -> None:
                     env=env,
                 )
             else:
-                # On 12GB-RAM T4: run gen_agatha_3d.py for shape if shape missing (it may exit during Paint on 12GB RAM,
-                # leaving agatha_shape.glb & views_cutout/ intact), then finish Paint sequentially with paint_child_lowram.py!
                 if not shape_glb.exists():
-                    rc = run(
-                        f"{py} {BLOCKOUT / 'scripts/gen_agatha_3d.py'} "
-                        f"--views-dir {VIEWS} --out-dir {WORK} --hy3d-dir {HY3D} "
+                    run(
+                        f"{py} {BLOCKOUT / 'scripts/cast/agatha/paint_child_lowram.py'} "
+                        f"--step shape --hy3d-dir {HY3D} --views-dir {views_dir} --out-dir {WORK} "
                         f"--steps {args.steps} --octree {args.octree} --max-faces {args.max_faces} --seed {args.seed}",
                         env=env,
-                        check=False,
                     )
-                    if rc != 0 and not shape_glb.exists():
-                        raise RuntimeError(f"gen_agatha_3d.py failed before saving {shape_glb} (rc={rc})")
                 if not textured_glb.exists():
                     delighted_png = WORK / "front_delighted.png"
                     front_cutout = WORK / "views_cutout/front.png"
@@ -295,12 +294,13 @@ def main() -> None:
         fcntl.flock(lock_fd, fcntl.LOCK_UN)
         lock_fd.close()
 
-    # 8. Render 4-view turntable preview of raw textured mesh
-    run(
-        f"{py} {BLOCKOUT / 'scripts/render_turntable.py'} "
-        f"--glb {textured_glb} --out-dir {OUT / 'preview'}",
-        env=env,
-    )
+    # 8. Render 4-view turntable preview of raw textured mesh (skipped in --cuda-only)
+    if not args.cuda_only:
+        run(
+            f"{py} {BLOCKOUT / 'scripts/render_turntable.py'} "
+            f"--glb {textured_glb} --out-dir {OUT / 'preview'}",
+            env=env,
+        )
 
     # 9. Verify & normalize Mixamo hierarchy, facing +Z, height 1.70m -> akila_mixamo-v1.glb
     run(
@@ -311,15 +311,16 @@ def main() -> None:
     shutil.copy2(mixamo_glb, OUT / "akila_mixamo.glb")
     shutil.copy2(textured_glb, OUT / "akila_textured.glb")
 
-    # 10. Render studio close-up & full-body checks via render_studio_checks.py
-    run(
-        f"{py} {BLOCKOUT / 'scripts/cast/agatha/render_studio_checks.py'} "
-        f"--glb {mixamo_glb} --out-dir {OUT / 'studio_v1'} --samples 24",
-        env=env,
-    )
+    # 10. Render studio close-up & full-body checks via render_studio_checks.py (skipped in --cuda-only)
+    if not args.cuda_only:
+        run(
+            f"{py} {BLOCKOUT / 'scripts/cast/agatha/render_studio_checks.py'} "
+            f"--glb {mixamo_glb} --out-dir {OUT / 'studio_v1'} --samples 24",
+            env=env,
+        )
 
     shutil.rmtree("/tmp/uv-cache", ignore_errors=True)
-    run(f"df -h / && ls -lh {OUT} {OUT / 'preview'} {OUT / 'studio_v1'}", env=env)
+    run(f"df -h / && ls -lh {OUT}", env=env)
     print("=== AKILA 3D STAGE 1+2 COMPLETE ===", flush=True)
 
 
