@@ -15,3 +15,8 @@ vendor/ffmpeg/macos-*/
 
 # iCloud sync duplicates ("file 2.ts") must never be committed
 * [0-9].*
+
+# Cast builder staging / cache folders (binary GLBs/PNGs stay out of git)
+scripts/cast/**/_sync_tmp/
+scripts/cast/**/_leaf3d_sync/
+scripts/cast/**/__pycache__/
